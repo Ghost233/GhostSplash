@@ -740,8 +740,8 @@ void checkOutput(const Case &data, uint32_t width,
     for (uint32_t head = 0; head < shape.queryHeads(); ++head) {
       for (uint32_t row = 0; row < activeRows; ++row) {
         std::array<double, 3> &rowSum = rowSums[uint64_t{lane} * activeRows + row];
-        uint32_t actualTop = 0;
         float actualTopValue = -std::numeric_limits<float>::infinity();
+        float referenceAtActualTop = -std::numeric_limits<float>::infinity();
         float bf16TopValue = -std::numeric_limits<float>::infinity();
         for (uint32_t dimension = 0; dimension < kHeadDimension; ++dimension) {
           const uint64_t local = data.queryIndex(head, row, dimension);
@@ -764,14 +764,15 @@ void checkOutput(const Case &data, uint32_t width,
           qualityBf16Squared += double(bf16Reference) * bf16Reference;
           if (observed > actualTopValue) {
             actualTopValue = observed;
-            actualTop = dimension;
+            referenceAtActualTop = bf16Reference;
+          } else if (observed == actualTopValue) {
+            referenceAtActualTop = std::max(referenceAtActualTop, bf16Reference);
           }
           bf16TopValue = std::max(bf16TopValue, bf16Reference);
         }
-        // The reference can hold an exact bf16 tie between dimensions; any
-        // dimension at its maximum is the row's top-1.
-        top1Matches += bfloat16ToFloat(expectedBf16[data.queryIndex(
-                           head, row, actualTop)]) == bf16TopValue;
+        // Count agreement when the output and reference share a maximum,
+        // including ties in either buffer after BF16 rounding.
+        top1Matches += referenceAtActualTop == bf16TopValue;
         ++top1Rows;
       }
     }

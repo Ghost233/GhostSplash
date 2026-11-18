@@ -795,10 +795,12 @@ GDN_DECODE_TABLE_ENTRY(verify_gdn_fused_table16_p16512_f32, 16, 48, 128, 10240, 
   GDN_FOLD_KERNEL(Name##_bf16_state, KeyHeads, ValueHeads, HeadDim, ConvDim, bfloat, Exact)
 
 GDN_FOLD_ENTRY(verify_gdn_fold, 16, 48, 128, 10240, false)
+GDN_FOLD_ENTRY(verify_gdn_fold_vh16, 16, 16, 128, 6144, false)
 GDN_FOLD_ENTRY(verify_gdn_fold_vh32, 16, 32, 128, 8192, false)
 GDN_FOLD_ENTRY(verify_gdn_fold_vh64, 16, 64, 128, 12288, false)
 // A cached state in the running format (--cached-states exact).
 GDN_FOLD_ENTRY(verify_gdn_fold_exact, 16, 48, 128, 10240, true)
+GDN_FOLD_ENTRY(verify_gdn_fold_exact_vh16, 16, 16, 128, 6144, true)
 GDN_FOLD_ENTRY(verify_gdn_fold_exact_vh32, 16, 32, 128, 8192, true)
 GDN_FOLD_ENTRY(verify_gdn_fold_exact_vh64, 16, 64, 128, 12288, true)
 #undef GDN_FOLD_ENTRY
