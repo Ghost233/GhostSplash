@@ -131,7 +131,7 @@ struct ModernBert::Impl {
     clsOutBias = vector("cls.output.bias", 1);
     maximumOutput = 3 * width; maximumInput = stride;
     ops::LinearScratchSize scratchSize;
-    const auto include = [&](const ops::Projection &p) { scratchSize.include(linear.prefillScratchSize(p.shape())); };
+    const auto include = [&](const ops::Projection &p) { scratchSize.include(linear.scratchSize(p.shape(), SPLASH_PREFILL_TOKEN_BUDGET)); };
     include(cls);
     for (uint32_t i = 0; i < count; ++i) {
       const double middle = (*ffn)[i];
@@ -202,7 +202,7 @@ struct ModernBert::Impl {
   void multiply(metal::CommandGraph &g, const ops::Projection &p, const MetalBuffer &in, const MetalBuffer &out, uint32_t rows) {
     for (uint32_t first = 0; first < rows; first += SPLASH_PREFILL_TOKEN_BUDGET) {
       uint32_t chunk = std::min<uint32_t>(SPLASH_PREFILL_TOKEN_BUDGET, rows - first);
-      auto plan = linear.prefillPlan(p, chunk, ops::LinearEpilogue::None);
+      auto plan = linear.plan(p, chunk);
       uint32_t storage = plan.storageRows();
       ops::LinearBuffers buffers{
         backend.view(in, uint64_t{first} * p.inputSize * 2, uint64_t{storage} * p.inputSize * 2),

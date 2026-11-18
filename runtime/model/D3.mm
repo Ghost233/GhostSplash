@@ -8,7 +8,7 @@
 #include "ops/Embedding.hpp"
 #include "ops/Linear.hpp"
 #include "ops/Normalization.hpp"
-#include "ops/PagedAttention.hpp"
+#include "ops/GDN.hpp"
 #include "ops/RowCopy.hpp"
 #import <Foundation/Foundation.h>
 #include <algorithm>
@@ -141,7 +141,7 @@ struct D3::Impl {
     ops::LinearScratchSize need;
     std::visit([&](const auto &w) {
       const auto include=[&](const ops::Projection &p) {
-        need.include(linear.prefillScratchSize(p.shape()));
+        need.include(linear.scratchSize(p.shape(), SPLASH_PREFILL_TOKEN_BUDGET));
         for (const auto &s:p.blocks().segments) if (!s.isFloat())
           quantizedSize += s.plane0.allocatedBytes();
       };
@@ -241,9 +241,11 @@ struct D3::Impl {
         chunk([&](uint32_t first,uint32_t count) {
           ops::Normalization::addRms(g,view(src,uint64_t{first}*d.hiddenSize*2),l.inputNorm,normed,d.hiddenSize,count);
           auto p=view(packed,uint64_t{first}*d.packedFullWidth*2);
-          linear.addPrefill(g,normed,m->inputProjection,p,count,scratch);
-          ops::PagedAttention::addPrefillProjection(g,p,m->queryNorm,m->keyNorm,view(co,uint64_t{first}*32*4),view(si,uint64_t{first}*32*4),
-            view(queries,uint64_t{first}*4*256*2),view(keys,uint64_t{first}*256*2),view(values,uint64_t{first}*2),count,rows,d.attentionQueryHeads,{1,d.attentionKvHeads,256,q4h?kv::Format::Int4Hadamard:kv::Format::BFloat16});
+          linear.addProjection(g,normed,m->inputProjection,p,count,scratch);
+          ops::D3::project(g, p, m->queryNorm, m->keyNorm, view(co, uint64_t{first} * 32 * 4),
+                           view(si, uint64_t{first} * 32 * 4), view(queries, uint64_t{first} * 4 * 256 * 2),
+                           view(keys, uint64_t{first} * 256 * 2), view(values, uint64_t{first} * 2),
+                           {count, rows, d.attentionQueryHeads, d.attentionKvHeads}, q4h);
         });
         D3AttentionParams params{n,rows,selectedAttention?1:n,selectedAttention?readout:0,d.attentionQueryHeads,d.attentionKvHeads,uint32_t(q4h),uint32_t(causal)};
         if(q4h) ops::D3::quantizeKv(g,keys,values,transposedValues,kvCodes,kvScales,params);
@@ -264,20 +266,21 @@ struct D3::Impl {
         auto residualInput=view(src,uint64_t{start}*d.hiddenSize*2), result=view(dst,uint64_t{start}*d.hiddenSize*2);
         if (const auto *m=std::get_if<QwenGdnWeights>(&l.mixer)) {
           ops::Normalization::addRms(g,residualInput,l.inputNorm,normed,d.hiddenSize,active);
-          linear.addPrefill(g,normed,m->inputProjection,gpacked,active,scratch);
+          linear.addProjection(g,normed,m->inputProjection,gpacked,active,scratch);
           const uint32_t a=block++&1, b=a^1;
           ops::GDN::addPrefill(g,backend,{gpacked,m->convolutionWeights,conv[a],conv[b],gqueries,gkeys,gvalues,
             m->decay,m->timeBias,decay,beta,state[a],state[b],recurrentRows,m->mixerNorm,mixed},
             {d.gdnKeyHeads,d.gdnValueHeads,128,d.convolutionDimension,d.packedGdnWidth},active,ops::GdnStateFormat::Float32,m->outputHeadOrder);
-          linear.addPrefillResidual(g,mixed,m->outputProjection,residualInput,residual,active,scratch);
+          linear.addResidualProjection(g,mixed,m->outputProjection,residualInput,residual,active,scratch);
         } else {
           const auto &attnWeights=std::get<QwenAttentionWeights>(l.mixer);
           auto attn=sliced?attention:view(attention,uint64_t{first}*4*256*2);
-          ops::PagedAttention::addPrefillGate(g,view(packed,uint64_t{start}*d.packedFullWidth*2),attn,mixed,active,rows,d.attentionQueryHeads,{1,d.attentionKvHeads,256,kv::Format::BFloat16});
-          linear.addPrefillResidual(g,mixed,attnWeights.outputProjection,residualInput,residual,active,scratch);
+          ops::D3::gate(g, view(packed, uint64_t{start} * d.packedFullWidth * 2), attn, mixed,
+                         {active, rows, d.attentionQueryHeads, d.attentionKvHeads});
+          linear.addResidualProjection(g,mixed,attnWeights.outputProjection,residualInput,residual,active,scratch);
         }
         ops::Normalization::addRms(g,residual,l.postAttentionNorm,normed,d.hiddenSize,active);
-        linear.addPrefillSwiGlu(g,{&l.gateProjection,&l.upProjection,&l.downProjection},{normed,gate,intermediate,scratch},residual,result,active);
+        linear.addSwiGlu(g,{&l.gateProjection,&l.upProjection,&l.downProjection},{normed,gate,intermediate,scratch},residual,result,active);
       });
     }
     auto last = hidden[d.layers&1];
@@ -290,7 +293,7 @@ struct D3::Impl {
       headInput = residual;
     }
     ops::Normalization::addRms(g,headInput,w.finalNorm,normed,d.hiddenSize,readouts);
-    linear.addPrefill(g,normed,w.logitsProjection,view(logits,uint64_t{slot}*128*256*4),readouts,scratch);
+    linear.addProjection(g,normed,w.logitsProjection,view(logits,uint64_t{slot}*128*256*4),readouts,scratch);
   }
 };
 D3::D3(metal::MetalBackend &b,const std::filesystem::path &p,uint32_t c,uint64_t m,bool q):impl_(std::make_unique<Impl>(b,p,c,m,q)){}

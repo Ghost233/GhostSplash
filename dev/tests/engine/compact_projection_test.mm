@@ -123,7 +123,7 @@ void formatCheck(metal::MetalBackend &backend, uint32_t format) {
   const Linear linear(backend.capabilities(), Int8Activations::Off);
   metal::CommandGraph graph;
   for (const auto &pair : std::array<std::pair<const Projection *, metal::MetalBuffer>, 2>{{{&source, originalOutput}, {&compact, compactOutput}}}) {
-    const auto plan = Linear::plan({{pair.first->outputSize, K}, R, LinearPhase::Decode, LinearEpilogue::None},
+    const auto plan = Linear::plan({{pair.first->outputSize, K}, R, LinearEpilogue::None},
                                    {LinearTile::GgufStaged, 1, false, false}, FloatOutput::Float32);
     static_cast<void>(linear.add(graph, {.input = input, .output = pair.second}, *pair.first, plan));
   }
@@ -212,11 +212,15 @@ void dflash2MappingCheck(metal::MetalBackend &backend) {
     b.candidates = test::sharedBuffer(backend, workspace.candidatesBytes);
     b.unary = test::sharedBuffer(backend, workspace.unaryBytes);
     b.selectorHidden = hidden;
-    b.uniforms = test::sharedBuffer(backend, SPLASH_SAMPLING_UNIFORMS * 4);
-    std::fill_n(static_cast<float *>(b.uniforms.contents()), SPLASH_SAMPLING_UNIFORMS, 0.37F);
-    b.proposedTokens = test::sharedBuffer(backend, SPLASH_DRAFT_PROPOSAL_TOKENS * 4);
-    b.proposalProbabilities = test::sharedBuffer(backend, workspace.proposalProbabilitiesBytes);
-    b.confidence = test::sharedBuffer(backend, SPLASH_DRAFT_PROPOSAL_TOKENS * 4);
+    b.chainTokens = test::sharedBuffer(backend, SPLASH_TREE_CHAIN_TOKENS * sizeof(uint32_t));
+    b.chainRates = test::sharedBuffer(backend, SPLASH_TREE_CHAIN_TOKENS * SPLASH_TREE_AGREEMENTS * sizeof(float));
+    b.treeTokens = test::sharedBuffer(backend, SPLASH_TARGET_VERIFY_ROWS * sizeof(uint32_t));
+    b.trees = test::sharedBuffer(backend, SPLASH_TARGET_VERIFY_ROWS * sizeof(TreeRow));
+    b.treeScores = test::sharedBuffer(backend, SPLASH_TARGET_VERIFY_ROWS * 2 * sizeof(float));
+    b.treeSizes = test::sharedBuffer(backend, sizeof(uint32_t));
+    b.treeDraws = test::sharedBuffer(backend, SPLASH_TARGET_VERIFY_ROWS * SPLASH_TREE_CHILDREN);
+    b.treeNext = test::sharedBuffer(backend, SPLASH_TARGET_VERIFY_ROWS * SPLASH_DRAFT_CANDIDATES * sizeof(float));
+    b.treeCaps = test::sharedBuffer(backend, SPLASH_TARGET_VERIFY_ROWS * sizeof(float));
     return b;
   };
   auto full = buffers(Vocabulary), compact = buffers(Capacity);
@@ -233,18 +237,28 @@ void dflash2MappingCheck(metal::MetalBackend &backend) {
   const DraftSelector selector(Vocabulary);
   const uint32_t anchor = 42;
   for (float temperature : {0.0F, 0.8F}) {
-    const SamplingPolicy policy{0, temperature};
+    const std::array lanes{DraftTreeLane{.anchor = anchor, .depth = SPLASH_TARGET_VERIFY_ROWS - 1,
+                                         .temperature = temperature, .noise = 4731}};
     metal::CommandGraph graph;
-    selector.add(graph, full, {predecessor, successor}, {&anchor, 1}, {&policy, 1});
-    selector.add(graph, compact, {predecessor, successor}, {&anchor, 1}, {&policy, 1});
+    selector.add(graph, full, {predecessor, successor}, {}, lanes);
+    selector.add(graph, compact, {predecessor, successor}, {}, lanes);
     static_cast<void>(backend.submitCommandAsync(graph.dispatches()).wait());
-    require(!std::memcmp(full.proposedTokens.contents(), compact.proposedTokens.contents(),
-                         SPLASH_DRAFT_PROPOSAL_TOKENS * 4), "DFlash2 mapped proposals differ");
-    require(!std::memcmp(full.candidates.contents(), compact.candidates.contents(),
-                         workspace.candidatesBytes), "DFlash2 mapped codebook candidate IDs differ");
+    const uint32_t rows = *static_cast<const uint32_t *>(full.treeSizes.contents());
+    require(rows > 1 && rows == *static_cast<const uint32_t *>(compact.treeSizes.contents()),
+            "DFlash2 mapped tree has a different size");
+    const auto equal = [&](const metal::MetalBuffer &a, const metal::MetalBuffer &b, uint64_t bytes) {
+      return std::memcmp(a.contents(), b.contents(), bytes) == 0;
+    };
+    require(equal(full.candidates, compact.candidates, workspace.candidatesBytes),
+            "DFlash2 mapped codebook candidate IDs differ");
+    require(equal(full.treeTokens, compact.treeTokens, rows * sizeof(uint32_t)) &&
+                equal(full.trees, compact.trees, rows * sizeof(TreeRow)) &&
+                equal(full.treeScores, compact.treeScores, rows * 2 * sizeof(float)),
+            "DFlash2 mapped verify tree differs");
     if (temperature > 0)
-      require(!std::memcmp(full.proposalProbabilities.contents(), compact.proposalProbabilities.contents(),
-                           workspace.proposalProbabilitiesBytes), "DFlash2 mapped proposal probabilities differ");
+      require(equal(full.treeDraws, compact.treeDraws, rows * SPLASH_TREE_CHILDREN) &&
+                  equal(full.treeNext, compact.treeNext, rows * SPLASH_DRAFT_CANDIDATES * sizeof(float)),
+              "DFlash2 mapped sampled tree draws or probabilities differ");
   }
 }
 

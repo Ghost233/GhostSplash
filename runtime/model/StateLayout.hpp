@@ -5,12 +5,11 @@
 #include "metal/abi/ExecutionGeometry.h"
 #include "metal/abi/GDN.h"
 #include "ops/GDN.hpp"
+#include "ops/StateCodec.hpp"
 
 #include <algorithm>
 #include <array>
 #include <cstdint>
-#include <array>
-#include <algorithm>
 
 namespace splash::model {
 
@@ -19,10 +18,13 @@ namespace splash::model {
 inline constexpr uint32_t kGdnConvolutionTaps = SPLASH_GDN_CONVOLUTION_TAPS;
 
 // Physical state geometry is supplied by the paired target and draft models,
-// and the recurrent state's format by the runtime (--state-format). The
-// engine sees only opaque CompositeState handles and byte accounting. A
-// target without GDN layers keeps only its auxiliary state in a cell, if it
-// has one: its cells may hold nothing.
+// and the running recurrent state's format by the runtime (--state-format).
+// A cached state's cell holds the recurrent layers as int8 codes and bf16
+// scales instead (ops::StateCodec, cachedCellBytes), or with
+// --cached-states exact as the running state does. The engine sees only
+// opaque CompositeState handles and byte accounting. A target without GDN
+// layers keeps only its auxiliary state in a cell, if it has one: its cells
+// may hold nothing.
 struct GdnStateLayout final {
   static constexpr uint32_t bfloat16Bytes = 2;
 
@@ -36,6 +38,9 @@ struct GdnStateLayout final {
   // State a family keeps beside its GDN layers' (Qwen3.8-Flash-Next's PLE
   // convolution history), after them in the cell.
   uint64_t auxiliaryBytes = 0;
+  // Whether a cached state holds the recurrent layers as codes; false keeps
+  // them in `format` (--cached-states exact).
+  bool cachedCodes = true;
 
   // Every GDN dimension is set with GDN layers and zero without.
   [[nodiscard]] constexpr bool valid() const noexcept {
@@ -43,7 +48,8 @@ struct GdnStateLayout final {
                                 recurrentGroups, recurrentRows,
                                 recurrentColumns};
     const auto set = [&](uint32_t dimension) { return !dimension == !layers; };
-    return std::ranges::all_of(dimensions, set) && ops::validFormat(format);
+    return std::ranges::all_of(dimensions, set) && ops::validFormat(format) &&
+           recurrentColumns % SPLASH_STATE_CODEC_BLOCK == 0;
   }
   [[nodiscard]] constexpr uint64_t convolutionLayerBytes() const noexcept {
     return alignUp(uint64_t{convolutionHistory} * convolutionChannels *
@@ -61,6 +67,29 @@ struct GdnStateLayout final {
   }
   [[nodiscard]] constexpr uint64_t cellBytes() const noexcept {
     return convolutionBytes() + recurrentBytes() + alignUp(auxiliaryBytes);
+  }
+  // A cached state's recurrent layer: the codes and scales of every value
+  // head's rows (ops::StateCodec), or a lane's layer.
+  [[nodiscard]] constexpr uint64_t cachedRecurrentLayerBytes() const noexcept {
+    return cachedCodes ? alignUp(state_codec_layer_bytes(recurrentGroups * recurrentRows, recurrentColumns))
+                       : recurrentLayerBytes();
+  }
+  [[nodiscard]] constexpr uint64_t cachedRecurrentBytes() const noexcept {
+    return uint64_t{layers} * cachedRecurrentLayerBytes();
+  }
+  // A cached state's cell: a lane's, but for its recurrent layers' codes.
+  [[nodiscard]] constexpr uint64_t cachedCellBytes() const noexcept {
+    return convolutionBytes() + cachedRecurrentBytes() + alignUp(auxiliaryBytes);
+  }
+  // The codec, or the copy, between a lane's recurrent layers and a cached
+  // state's.
+  [[nodiscard]] constexpr ops::StateCodecShape codecShape() const noexcept {
+    return {layers,
+            recurrentGroups * recurrentRows,
+            recurrentColumns,
+            recurrentLayerBytes(),
+            cachedRecurrentLayerBytes(),
+            format};
   }
   // A cell holds every layer's convolution state, then every layer's
   // recurrent state, then the auxiliary state.
@@ -124,11 +153,11 @@ struct DraftStateLayout final {
   bool operator==(const DraftStateLayout &) const = default;
 };
 
-// A lane holds two GDN cells and its draft storage; a cached state keeps
-// Standard DFlash's rings or DFlash2's context window beside one GDN cell.
-// A cell of no bytes takes no memory (QwenGdnCell).
+// A lane holds two running GDN cells, its draft rings when enabled, and a
+// DFlash2 context window when used. A cached state holds one cached cell
+// beside Standard DFlash's rings or DFlash2's context window.
 struct CompositeStateLayout final {
-  // The GDN cells a lane holds, with one draft ring.
+  // The running GDN cells a lane holds.
   static constexpr uint32_t kLaneGdnCells = 2;
 
   GdnStateLayout target;
@@ -141,7 +170,7 @@ struct CompositeStateLayout final {
     return kLaneGdnCells * target.cellBytes() + draft.ringBytes() + draft.windowBytes();
   }
   [[nodiscard]] constexpr uint64_t cachedBytes() const noexcept {
-    return target.cellBytes() + draft.cachedBytes();
+    return target.cachedCellBytes() + draft.cachedBytes();
   }
 
   bool operator==(const CompositeStateLayout &) const = default;

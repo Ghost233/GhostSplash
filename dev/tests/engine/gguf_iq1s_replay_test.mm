@@ -6,8 +6,7 @@
 #include <charconv>
 #include <fstream>
 
-static_assert(SPLASH_TARGET_VERIFY_ROWS == 8,
-              "the captured IQ1S fixture requires DRAFT_BLOCK_SIZE=8");
+static_assert(kLaneRows == 8, "the captured IQ1S fixture uses eight rows per lane");
 
 namespace {
 void compareReplayBits(const std::vector<uint16_t> &a,
@@ -45,7 +44,7 @@ void replayIq1s(MetalBackend &backend, const Linear &linear,
 
   for (const uint32_t splits : {1u, 4u}) {
     const auto workload = decode({columns, K}, lanes, LinearEpilogue::GateUp);
-    auto configuration = config(LinearTile::GgufStaged, workload, splits, true);
+    auto configuration = config(LinearTile::GgufStaged, splits, true);
     const auto twoPasses = Linear::plan(workload, configuration, FloatOutput::BFloat16);
     configuration.oneGateUpPass = true;
     const auto onePass = Linear::plan(workload, configuration, FloatOutput::BFloat16);

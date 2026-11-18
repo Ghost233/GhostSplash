@@ -140,7 +140,7 @@ public:
       std::cerr << "OUTPUT_PROGRESS request=" << id << " tokens=" << request.output.size() << '\n';
 #endif
   }
-  void maskRequested(uint64_t, std::span<const uint32_t>) override { throw std::logic_error("unexpected mask"); }
+  void maskRequested(const ModelMaskRequest &) override { throw std::logic_error("unexpected mask"); }
   void completed(uint64_t id, EngineFinishReason reason, bool bounded, uint32_t, uint32_t count,
                  uint32_t, std::span<const float>, const SpeculativeCounts &) override {
     auto &request = requests.at(id - 1);

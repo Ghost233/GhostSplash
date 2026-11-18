@@ -34,36 +34,44 @@ int main(int argc, char **argv) {
     if (argc != 2) throw std::invalid_argument("usage: draft-block-acceptance METALLIB");
     metal::MetalBackend backend(argv[1]);
     ops::Sampling sampling(4096);
-    constexpr uint32_t block = SPLASH_TARGET_VERIFY_ROWS, proposals = SPLASH_DRAFT_PROPOSAL_TOKENS;
-    const auto dummy = test::sharedBuffer(backend, 16);
+    constexpr uint32_t block = SPLASH_TARGET_VERIFY_ROWS, proposals = block - 1;
     for (const uint32_t lanes : {1u, 2u, 4u}) {
-      Guarded draft(backend, uint64_t{lanes} * proposals * 4), target(backend, uint64_t{lanes} * block * 4),
+      Guarded input(backend, uint64_t{lanes} * block * 4), target(backend, uint64_t{lanes} * block * 4),
               retained(backend, uint64_t{lanes} * 4), accepted(backend, uint64_t{lanes} * 4),
-              verifyRows(backend, uint64_t{lanes} * 4);
-      std::fill_n(static_cast<uint32_t *>(verifyRows.view.contents()), lanes, block);
-      std::vector<ops::SamplingPolicy> policies(lanes);
+              masks(backend, uint64_t{lanes} * 4), layout(backend, uint64_t{lanes} * sizeof(ops::LaneRows)),
+              tree(backend, uint64_t{lanes} * block * sizeof(ops::TreeRow));
+      auto *laneRows = static_cast<ops::LaneRows *>(layout.view.contents());
+      auto *nodes = static_cast<ops::TreeRow *>(tree.view.contents());
+      for (uint32_t lane = 0; lane < lanes; ++lane) {
+        laneRows[lane] = {lane * block, block};
+        for (uint32_t row = 0; row < block; ++row)
+          nodes[lane * block + row] = {(uint32_t{1} << (row + 1)) - 1,
+              static_cast<uint16_t>(row ? row - 1 : SPLASH_TREE_ROOT), static_cast<uint16_t>(row)};
+      }
       for (const uint32_t rejected : {0u, proposals / 2, proposals}) {
         for (const uint32_t limit : {1u, block}) {
-          auto *d = static_cast<uint32_t *>(draft.view.contents());
+          auto *d = static_cast<uint32_t *>(input.view.contents());
           auto *t = static_cast<uint32_t *>(target.view.contents());
           for (uint32_t lane = 0; lane < lanes; ++lane) {
             for (uint32_t row = 0; row < block; ++row) t[lane * block + row] = 100 + lane * 100 + row;
-            for (uint32_t row = 0; row < proposals; ++row) d[lane * proposals + row] = t[lane * block + row];
-            if (rejected < proposals) d[lane * proposals + rejected] += 1000;
+            for (uint32_t row = 1; row < block; ++row) d[lane * block + row] = t[lane * block + row - 1];
+            if (rejected < proposals) d[lane * block + rejected + 1] += 1000;
           }
           std::vector<uint32_t> maximum(lanes, limit);
           metal::CommandGraph graph;
-          sampling.addAcceptance(graph, {draft.view, dummy, dummy, dummy, dummy, target.view,
-                                          retained.view, accepted.view, verifyRows.view}, maximum, policies, {30, 31});
+          sampling.addAcceptance(graph, {input.view, tree.view, target.view, retained.view,
+                                          accepted.view, masks.view, layout.view}, {lanes, lanes * block, block},
+                                 maximum, {30, 31});
           static_cast<void>(backend.submitCommandAsync(graph.command()).wait());
           for (uint32_t lane = 0; lane < lanes; ++lane) {
             const uint32_t kept = static_cast<const uint32_t *>(retained.view.contents())[lane];
             const uint32_t matches = static_cast<const uint32_t *>(accepted.view.contents())[lane];
-            test::require(matches == rejected && matches <= proposals &&
-                            kept == std::min(rejected + 1, limit) && kept <= block,
+            const uint32_t mask = static_cast<const uint32_t *>(masks.view.contents())[lane];
+            test::require(kept == std::min(rejected + 1, limit) && matches == std::min(rejected, kept) &&
+                              mask == (uint32_t{1} << kept) - 1,
                           "compiled block produced a wrong acceptance or output bound");
           }
-          draft.intact(); target.intact(); retained.intact(); accepted.intact(); verifyRows.intact();
+          input.intact(); target.intact(); retained.intact(); accepted.intact(); masks.intact(); layout.intact(); tree.intact();
         }
       }
     }

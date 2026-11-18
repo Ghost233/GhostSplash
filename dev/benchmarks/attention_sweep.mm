@@ -1,6 +1,7 @@
 // Times Splash's production attention kernels on one layer of Page32 KV
 // across cache lengths, for prefill chunks (2048 rows, or each of --rows), and
-// the DFlash verify batch (8 rows per lane, one and four lanes). Each case builds the same
+// a decode step's lanes (8 rows a lane, or each of --verify-rows up to a lane's
+// 16; one and four lanes). Each case builds the same
 // store + attention graph the executor encodes, reports the fused GPU time of
 // the whole graph and, with each dispatch submitted as its own command, the GPU
 // time of each pipeline over the deterministic synthetic history of
@@ -14,7 +15,7 @@
 //
 // usage: attention-sweep METALLIB [--histories 0,2048,...] [--rows 2048,...]
 //                        [--shapes 4b,27b,35b,122b,fn,flint-window,flint-full]
-//                        [--lanes 1,4] [--repeat N] [--phases both|verify|prefill]
+//                        [--lanes 1,4] [--verify-rows 8,16] [--repeat N] [--phases both|verify|prefill]
 //                        [--compare-metallib PATH] [--kv-format int8|bf16|q4_0|q4_0_unrotated] [--prefill-rows N] [--prefill-tile-rows 2|8|16]
 //                        [--extent-pages N] [--qsa shared|independent|overlapping|pages|indexer]
 //                        [--located]
@@ -37,7 +38,11 @@
 // layer does (model/Qwen4ExpTarget.cpp): its rows' query heads and keys, the
 // pooled keys of the blocks they complete, every row's scores of every complete
 // block and its bitmap, over random pooled keys of the history, a lane's rows'
-// indexer queries sharing most of their direction as consecutive tokens' do.
+// indexer queries sharing most of their direction as consecutive tokens' do;
+// a prefill chunk as a prompt sequence (ops::BlockIndexer::addPool,
+// addSelect), the verify lanes as a verify step whose lanes are chains on the
+// device (addTreePool, addTreeSelect: each row's own blocks pooled into its
+// block key and scored from there).
 // Every case with lists reports their mean entries (the union of a tile's
 // rows' blocks, which its attention reads). Without --qsa the fn tiles attend
 // every block. --located moves each fn verify case's listed blocks of its
@@ -51,6 +56,7 @@
 // The comparison library loads into a MetalBackend of its own, which needs
 // residency_kick (kernels/shared/residency.metal) in every library it loads:
 // build baselines from a tree that has that kernel.
+#include "../tests/engine/ChainRows.hpp"
 #include "../tests/engine/AttentionFixture.hpp"
 #include "DispatchReplay.hpp"
 #include "metal/CommandGraph.hpp"
@@ -59,6 +65,7 @@
 #include "metal/abi/RoPE.h"
 #include "ops/BlockIndexer.hpp"
 #include "ops/ExecutionPlans.hpp"
+#include "ops/LaneRows.hpp"
 #include "ops/PagedAttention.hpp"
 
 #include <algorithm>
@@ -94,7 +101,7 @@ using test::HostKvExtents;
 using test::moveBlock;
 
 constexpr uint32_t kMaximumLanes = SPLASH_MAXIMUM_BATCH_WIDTH;
-constexpr uint32_t kVerifyRows = SPLASH_TARGET_VERIFY_ROWS;
+constexpr uint32_t kVerifyRows = splash::ops::kNarrowLaneRows;
 constexpr uint32_t kPrefillRows = SPLASH_PREFILL_TOKEN_BUDGET;
 
 // The swept attention layer is the second of the extents' two.
@@ -194,26 +201,22 @@ std::vector<uint32_t> qsaBitmaps(const AttentionFixturePlan &plan, const std::st
   return bits;
 }
 
-// A prefill chunk of `rows` rows on one lane, or the verify rows of `lanes`
-// lanes, all after `history` tokens, with the scratch of the device's plan.
+// A prefill chunk of `rows` rows on one lane, or `lanes` lanes of `rows`
+// verify rows each, all after `history` tokens, with the workspace the
+// runtime's arena holds for it: a prompt chunk's, or a decode step's of a
+// lane's tiles at the most splits each.
 AttentionFixturePlan casePlan(AttentionShape shape, bool prefill, uint32_t lanes,
-                              uint32_t history, uint32_t extentPages, uint32_t rows, const ExecutionPlans &plans, uint32_t tileRows) {
+                              uint32_t history, uint32_t extentPages, uint32_t rows, const ExecutionPlans &plans) {
   const kv::Layout layout = test::attentionLayout(shape);
   const uint32_t caseLanes = prefill ? 1 : lanes;
   AttentionFixturePlan::Histories histories{};
   std::fill_n(histories.begin(), caseLanes, history);
-  AttentionWorkspace scratch =
-      prefill ? plans.prefillAttention(rows, history, shape.queryHeads, layout, shape.variant, tileRows).workspace
-              : plans.verifyAttention(caseLanes, shape.queryHeads, layout, std::span(histories).first(caseLanes),
-                                      shape.variant)
-                    .workspace;
-  if (prefill) {
-    const auto baseline = plans.prefillAttention(rows, history, shape.queryHeads, layout, shape.variant, 8);
-    scratch.partialsBytes = std::max(scratch.partialsBytes, baseline.workspace.partialsBytes);
-    scratch.statisticsBytes = std::max(scratch.statisticsBytes, baseline.workspace.statisticsBytes);
+  AttentionWorkspace scratch = plans.sequenceAttentionWorkspace(shape.queryHeads, layout);
+  if (!prefill) {
+    const AttentionWorkspace lane = plans.laneAttentionWorkspace(shape.queryHeads, layout);
+    scratch = {lane.partialsBytes * caseLanes, lane.statisticsBytes * caseLanes};
   }
-  return AttentionFixturePlan::make(shape, caseLanes, prefill ? rows : kVerifyRows,
-                                    histories, scratch, {kLayer + 1, kLayer, extentPages});
+  return AttentionFixturePlan::make(shape, caseLanes, rows, histories, scratch, {kLayer + 1, kLayer, extentPages});
 }
 
 // The QSA indexer of a case's rows (--qsa indexer): its inputs, as the
@@ -231,6 +234,10 @@ struct QsaIndexer final {
   // kPrefillScoreRows, a verify's all at once.
   uint32_t scoreRows = 0;
   metal::MetalBuffer records, query, key, norm, ropeCos, ropeSin, inverseFrequencies, queries, keys, scores;
+  // Each lane's rows on the device (a prefill chunk's one sequence), which
+  // the projection reads; a verify's tree rows (each lane's chain), and its
+  // rows' block keys and row masks.
+  metal::MetalBuffer laneRows, tree, blockKeys, rowMasks;
 };
 
 // A value in [-1, 1) of `index` under `seed`.
@@ -316,12 +323,23 @@ QsaIndexer qsaIndexer(metal::MetalBackend &backend, const AttentionFixturePlan &
   result.scoreRows = prefill ? 256 : laneRows;
   result.scores = backend.allocateBuffer(uint64_t{result.scoreRows} * stride * sizeof(float),
                                          metal::BufferStorage::Private, "attention-sweep-scores");
+  result.laneRows = sharedBuffer<ops::LaneRows>(backend, lanes, "attention-sweep-lane-rows");
+  for (uint32_t lane = 0; lane < lanes; ++lane)
+    static_cast<ops::LaneRows *>(result.laneRows.contents())[lane] = {lane * rows, rows};
+  if (prefill) return result;
+  result.tree = sharedBuffer<ops::TreeRow>(backend, laneRows, "attention-sweep-tree-rows");
+  for (uint32_t row = 0; row < laneRows; ++row)
+    static_cast<ops::TreeRow *>(result.tree.contents())[row] = test::chainRow(row % rows);
+  result.blockKeys = backend.allocateBuffer(uint64_t{laneRows} * D * 2, metal::BufferStorage::Private,
+                                            "attention-sweep-block-keys");
+  result.rowMasks = backend.allocateBuffer(uint64_t{laneRows} * 4, metal::BufferStorage::Private,
+                                           "attention-sweep-row-masks");
   return result;
 }
 
 // A case's QSA bitmaps (qsaBitmaps, or the indexer's) and the block lists its
-// tiles attend through: one per verify lane, or per prefill tile; with
-// --located, the block cache that its lists' locations name.
+// tiles attend through, one per tile of every lane; with --located, the block
+// cache that its lists' locations name.
 struct QsaBlocks final {
   metal::MetalBuffer bitmaps;
   uint32_t words = 0;
@@ -336,8 +354,8 @@ QsaBlocks qsaBlocks(metal::MetalBackend &backend, const AttentionFixturePlan &pl
                     const std::vector<uint32_t> &bitmaps, uint32_t words, bool indexer, bool located) {
   QsaBlocks result;
   if (!words) return result;
-  result.lists = prefill ? kv::prefillAttentionTiles(plan.rows) : plan.lanes;
-  const uint32_t stride = kVerifyRows * (kQsaTopBlocks + 1);
+  result.lists = plan.lanes * kv::attentionTiles(plan.rows);
+  const uint32_t stride = kv::kAttentionTileRows * (kQsaTopBlocks + 1);
   result.bitmaps = sharedBuffer<uint32_t>(backend, uint64_t{plan.lanes} * plan.rows * words, "attention-sweep-qsa");
   std::ranges::copy(bitmaps, static_cast<uint32_t *>(result.bitmaps.contents()));
   result.words = words;
@@ -351,16 +369,17 @@ QsaBlocks qsaBlocks(metal::MetalBackend &backend, const AttentionFixturePlan &pl
 
 // --located: each listed block of the lanes' complete pages moves from the
 // fixture's pool to a block cache of the pool's layout and extents, at a
-// shuffled place (moveBlock), where the verify reads it through its
+// shuffled place (moveBlock), where the attention reads it through its
 // location; a block of the page its rows write stays SPLASH_ATTENTION_PAGED.
 // The lists are those the case's graph made last, which it makes again alike.
 void locate(metal::MetalBackend &backend, AttentionFixture &fixture, QsaBlocks &qsa) {
   constexpr uint32_t pageBlocks = kv::kPageTokens / kQsaBlockTokens;
   const AttentionFixturePlan &plan = fixture.plan();
   const uint32_t stride = qsa.blocks.stride, extentPages = plan.geometry.extentPages;
+  const uint32_t laneLists = kv::attentionTiles(plan.rows);
   const auto *lists = static_cast<const uint32_t *>(qsa.blocks.lists.contents());
   const auto *counts = static_cast<const uint32_t *>(qsa.blocks.counts.contents());
-  const uint32_t pages = (std::accumulate(counts, counts + plan.lanes, 0U) + pageBlocks - 1) / pageBlocks;
+  const uint32_t pages = (std::accumulate(counts, counts + qsa.lists, 0U) + pageBlocks - 1) / pageBlocks;
   qsa.cache.emplace(backend, plan.poolLayout(), extentPages, (pages + extentPages - 1) / extentPages);
   std::vector<uint32_t> cachePages(qsa.cache->pageCount()), slots(qsa.cache->pageCount() * pageBlocks);
   std::iota(cachePages.begin(), cachePages.end(), 0U);
@@ -371,10 +390,10 @@ void locate(metal::MetalBackend &backend, AttentionFixture &fixture, QsaBlocks &
   qsa.blocks.locations = sharedBuffer<uint32_t>(backend, uint64_t{qsa.lists} * stride, "attention-sweep-locations");
   auto *locations = static_cast<uint32_t *>(qsa.blocks.locations.contents());
   uint32_t placed = 0;
-  for (uint32_t lane = 0; lane < plan.lanes; ++lane)
-    for (uint32_t entry = 0; entry < counts[lane]; ++entry) {
-      const uint32_t block = lists[uint64_t{lane} * stride + entry] >> SPLASH_ATTENTION_BLOCK_ROW_BITS;
-      uint32_t &location = locations[uint64_t{lane} * stride + entry];
+  for (uint32_t list = 0; list < qsa.lists; ++list)
+    for (uint32_t entry = 0, lane = list / laneLists; entry < counts[list]; ++entry) {
+      const uint32_t block = lists[uint64_t{list} * stride + entry] >> SPLASH_ATTENTION_BLOCK_ROW_BITS;
+      uint32_t &location = locations[uint64_t{list} * stride + entry];
       if ((block / pageBlocks + 1) * kv::kPageTokens > plan.histories[lane]) {
         location = SPLASH_ATTENTION_PAGED;
         continue;
@@ -396,35 +415,48 @@ double listEntries(const QsaBlocks &qsa) {
 // block lists when it has QSA bitmaps, and the indexer that selects them
 // with --qsa indexer.
 metal::CommandGraph caseGraph(const AttentionFixture &fixture, bool prefill, const QsaBlocks &qsa,
-                              const ExecutionPlans &plans, uint32_t tileRows) {
+                              const ExecutionPlans &plans, uint32_t tileRows, uint32_t &effectiveTileRows) {
   const AttentionFixturePlan &plan = fixture.plan();
   metal::CommandGraph graph;
   if (const QsaIndexer *indexer = qsa.indexer ? &*qsa.indexer : nullptr) {
-    const ops::IndexerRows rows{plan.rows, indexer->firstPositions, {indexer->tables, 0}, kQsaTopBlocks, qsa.words,
-                                qsa.words * 32};
     BlockIndexer::addProject(graph, indexer->query, indexer->key, {indexer->norm, true}, indexer->ropeCos,
-                             indexer->ropeSin, indexer->queries, indexer->keys, rows);
-    BlockIndexer::addPool(graph,
-                          {indexer->records, indexer->counts, indexer->laneRecords, indexer->keys, indexer->pending},
-                          {indexer->norm, true}, indexer->inverseFrequencies, 1.0F, rows);
-    BlockIndexer::addSelect(graph, indexer->queries, indexer->scores, indexer->scoreRows, qsa.bitmaps, rows);
+                             indexer->ropeSin, indexer->queries, indexer->keys, indexer->laneRows,
+                             {plan.lanes, plan.lanes * plan.rows, plan.rows});
+    if (indexer->tree) {
+      const ops::IndexerTreeRows rows{indexer->laneRows,
+                                      indexer->tree,
+                                      plan.lanes * plan.rows,
+                                      plan.rows,
+                                      indexer->firstPositions,
+                                      {indexer->tables, 0},
+                                      kQsaTopBlocks,
+                                      qsa.words,
+                                      qsa.words * 32};
+      BlockIndexer::addTreePool(graph,
+                                {indexer->records, indexer->counts, indexer->laneRecords, indexer->keys,
+                                 indexer->pending},
+                                indexer->blockKeys, {indexer->norm, true}, indexer->inverseFrequencies, 1.0F, rows);
+      BlockIndexer::addTreeSelect(graph, indexer->queries, indexer->blockKeys, indexer->scores, qsa.bitmaps,
+                                  indexer->rowMasks, rows);
+    } else {
+      const ops::IndexerSequence sequence{plan.rows, indexer->firstPositions[0], indexer->tables[0], 0,
+                                          kQsaTopBlocks, qsa.words, qsa.words * 32};
+      BlockIndexer::addPool(graph, {indexer->records, indexer->counts[0], indexer->keys, indexer->pending[0]},
+                            {indexer->norm, true}, indexer->inverseFrequencies, 1.0F, sequence);
+      BlockIndexer::addSelect(graph, indexer->queries, indexer->scores, indexer->scoreRows, qsa.bitmaps, sequence);
+    }
   }
   if (qsa.words) {
     std::vector<BlockListRows> sequences;
     for (uint32_t lane = 0; lane < plan.lanes; ++lane)
-      sequences.push_back({lane * plan.rows, plan.rows, plan.histories[lane], lane});
-    PagedAttention::addBlockLists(graph, qsa.bitmaps, qsa.words, sequences, qsa.blocks);
+      sequences.push_back({lane, plan.rows, plan.histories[lane], lane * kv::attentionTiles(plan.rows)});
+    PagedAttention::addBlockLists(graph, qsa.bitmaps, qsa.words, sequences, fixture.rows(), qsa.blocks);
   }
-  if (prefill)
-    fixture.addGraph(graph,
-                     plans.prefillAttention(plan.rows, plan.histories[0], plan.shape.queryHeads, plan.layout(),
-                                            plan.shape.variant, tileRows),
-                     qsa.blocks);
-  else
-    fixture.addGraph(graph,
-                     plans.verifyAttention(plan.lanes, plan.shape.queryHeads, plan.layout(),
-                                           std::span(plan.histories).first(plan.lanes), plan.shape.variant),
-                     qsa.blocks);
+  const auto chunks = fixture.sequences();
+  const auto attention = plans.attention(std::span(chunks).first(plan.lanes), plan.shape.queryHeads, plan.layout(),
+                                         fixture.workspace(), plan.shape.variant, prefill ? tileRows : 0);
+  effectiveTileRows = attention.tileRows;
+  fixture.addGraph(graph, attention, qsa.blocks);
   return graph;
 }
 
@@ -485,20 +517,17 @@ std::vector<Case> measure(std::span<metal::MetalBackend *> backends,
         std::make_unique<AttentionFixture>(*backends[i], plan, "attention-sweep-fixture"));
     fixtures.back()->fill();
     blocks.push_back(qsaBlocks(*backends[i], plan, prefill, bitmaps, words, qsa == "indexer", located));
-    graphs.push_back(caseGraph(*fixtures.back(), prefill, blocks.back(), plans, i ? 8U : tileRows));
+    graphs.push_back(caseGraph(*fixtures.back(), prefill, blocks.back(), plans, tileRows && i ? 8U : tileRows, results[i].tileRows));
     if (located) {
       (void)backends[i]->submitCommandAsync(graphs.back().dispatches()).wait();
       const uint64_t paged = outputDigest(*fixtures.back());
       locate(*backends[i], *fixtures.back(), blocks.back());
-      graphs.back() = caseGraph(*fixtures.back(), prefill, blocks.back(), plans, i ? 8U : tileRows);
+      graphs.back() = caseGraph(*fixtures.back(), prefill, blocks.back(), plans, tileRows && i ? 8U : tileRows, results[i].tileRows);
       (void)backends[i]->submitCommandAsync(graphs.back().dispatches()).wait();
       if (outputDigest(*fixtures.back()) != paged)
         throw std::runtime_error("the located verify split changed attention output bits");
     }
     results[i].kvBytes = historyBytes(plan);
-    results[i].tileRows = prefill
-        ? plans.prefillAttention(plan.rows, plan.histories[0], plan.shape.queryHeads, plan.layout(), plan.shape.variant, i ? 8U : tileRows).tileRows
-        : kVerifyRows;
   }
   // Warm every variant, then alternate order to limit clock/thermal drift.
   double warmup = 0.0;
@@ -506,7 +535,7 @@ std::vector<Case> measure(std::span<metal::MetalBackend *> backends,
     for (size_t i = 0; i < backends.size(); ++i)
       warmup += backends[i]->submitCommandAsync(graphs[i].dispatches()).wait().gpuSeconds;
   for (size_t i = 1; i < fixtures.size(); ++i) {
-    if (!prefill || results[0].tileRows == 8) {
+    if (!prefill || results[0].tileRows == results[i].tileRows) {
       if (!std::ranges::equal(outputBytes(*fixtures[0]), outputBytes(*fixtures[i])))
         throw std::runtime_error("comparison metallib changed attention output bits");
       continue;
@@ -618,7 +647,7 @@ int main(int argc, const char *argv[]) {
     if (argc < 2) {
       std::cerr << "usage: attention-sweep METALLIB [--histories LIST] [--rows LIST] "
                    "[--shapes 4b,27b,35b,122b,fn,flint-window,flint-full] "
-                   "[--lanes LIST] [--repeat N] [--phases both|verify|prefill] "
+                   "[--lanes LIST] [--verify-rows LIST] [--repeat N] [--phases both|verify|prefill] "
                    "[--compare-metallib PATH] [--kv-format int8|bf16|q4_0|q4_0_unrotated] [--prefill-rows N] [--prefill-tile-rows 2|8|16] "
                    "[--extent-pages N] [--qsa shared|independent|overlapping|pages|indexer] "
                    "[--located]\n";
@@ -626,7 +655,7 @@ int main(int argc, const char *argv[]) {
     }
     std::vector<uint32_t> histories{0, 2048, 8192, 16384, 32768, 65536, 131072};
     std::vector<uint32_t> lanes{1, 4};
-    std::vector<uint32_t> prefillRows{kPrefillRows};
+    std::vector<uint32_t> prefillRows{kPrefillRows}, verifyRows{kVerifyRows};
     std::vector<std::string> shapes{"27b", "35b"};
     uint32_t repeat = 5, tileRows = 0;
     // Zero: the largest extent the memory plan picks for the model's K/V
@@ -657,6 +686,8 @@ int main(int argc, const char *argv[]) {
         if (tileRows != 2 && tileRows != 8 && tileRows != 16)
           throw std::invalid_argument("--prefill-tile-rows takes 2, 8 or 16");
       }
+      else if (option == "--verify-rows")
+        verifyRows = parseList(value, 1, SPLASH_TARGET_VERIFY_ROWS, option);
       else if (option == "--repeat")
         repeat = parseCount(value, 1, std::numeric_limits<uint32_t>::max(), option);
       else if (option == "--extent-pages")
@@ -738,7 +769,7 @@ int main(int argc, const char *argv[]) {
           // Only a verify with lists reads its blocks through locations.
           const bool caseLocated = located && !prefill && !shapeQsa.empty();
           const auto cases =
-              measure(backends, casePlan(geometry, prefill, lane, history, shapeExtentPages, rows, plans, tileRows),
+              measure(backends, casePlan(geometry, prefill, lane, history, shapeExtentPages, rows, plans),
                       prefill, repeat, warmupSeconds, shapeQsa, caseLocated, plans, tileRows);
           warmupSeconds = 0.1;
           for (size_t i = 0; i < cases.size(); ++i) {
@@ -756,7 +787,9 @@ int main(int argc, const char *argv[]) {
           }
         };
         if (phases != "verify") for (uint32_t rows : prefillRows) report(true, 1, rows);
-        if (phases != "prefill") for (uint32_t lane : lanes) report(false, lane, kVerifyRows);
+        if (phases != "prefill")
+          for (uint32_t lane : lanes)
+            for (uint32_t rows : verifyRows) report(false, lane, rows);
       }
     }
     std::cout << "]}\n";

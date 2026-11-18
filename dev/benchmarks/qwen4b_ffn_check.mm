@@ -125,15 +125,15 @@ void check(metal::MetalBackend &backend, model::WeightSource &source, const mode
     require(half[uint64_t{row.column}*k+i]==gguf_reference::f2h(row.half[i]),"GPU cache differs from independent native GGUF decoding");
   ops::Linear linear(backend.capabilities(), ops::Int8Activations::Off);
   for (uint32_t rows:rowCounts) {
-    const auto plan=linear.prefillPlan(q,rows,ep); const uint32_t storage=plan.storageRows();
+    const auto plan=linear.plan(q,rows,ep); const uint32_t storage=plan.storageRows();
     const auto input=allocate(backend,uint64_t{storage}*k*2), aux=allocate(backend,uint64_t{storage}*n*2);
     auto outputQ=allocate(backend,uint64_t{storage+128}*n*2),outputH=allocate(backend,uint64_t{storage+128}*n*2);
     fill(input,layer); fill(aux,layer+11); const auto work=scratch(backend,plan.scratchSize());
     for(auto output:{outputQ,outputH}) std::fill_n(static_cast<uint16_t *>(output.contents()),output.sizeBytes()/2,0xffff);
     auto run=[&](const ops::Projection &p,metal::MetalBuffer output) {
-      metal::CommandGraph graph; linear.add(graph,{.input=input,.output=output,.residual=aux,.gateScratch=aux,.scratch=work},p,linear.prefillPlan(p,rows,ep));
+      metal::CommandGraph graph; linear.add(graph,{.input=input,.output=output,.residual=aux,.gateScratch=aux,.scratch=work},p,linear.plan(p,rows,ep));
       static_cast<void>(backend.submitCommandAsync(graph.dispatches()).wait());
-      uint32_t written=linear.prefillPlan(p,rows,ep).storageRows();
+      uint32_t written=linear.plan(p,rows,ep).storageRows();
       if (plan.configuration().tile==ops::LinearTile::GgufPrefill) {
         const auto choice=ops::ffnPrefillKernel(p,plan);
         const uint32_t tile=choice==ops::FfnPrefillKernel::M64N32 || (p.blocks().segments.front().prefillHalf && rows>=64)?64:32;
@@ -181,18 +181,18 @@ void check(metal::MetalBackend &backend, model::WeightSource &source, const mode
 }
 
 // Actual production GateUp decode plan, followed by the actual residual Down plan.
-// Prefill uses addPrefillSwiGlu, so the fused candidate and ANE views are exercised too.
+// Prefill uses addSwiGlu, so the fused candidate and ANE views are exercised too.
 void pipeline(metal::MetalBackend &backend,model::WeightSource &source,const model::GgufFile &file,
     const model::Qwen3_8LayerWeights &layer,uint32_t index,bool decode,bool aneView) {
   const std::string prefix="blk."+std::to_string(index)+".";
-  auto gate=aneView?layer.gateProjection.leadingRows(backend,4608):layer.gateProjection;
-  auto up=aneView?layer.upProjection.leadingRows(backend,4608):layer.upProjection;
+  auto gate=aneView?layer.gateProjection.rows(backend, {{0, 4608}}):layer.gateProjection;
+  auto up=aneView?layer.upProjection.rows(backend, {{0, 4608}}):layer.upProjection;
   auto down=aneView?layer.downProjection.leadingInputs(4608):layer.downProjection;
   auto gateH=cached(backend,layer.gateProjection,gate),upH=cached(backend,layer.upProjection,up),downH=cached(backend,layer.downProjection,down);
   const uint32_t rows=decode?model::ExecutionLimits::targetVerifyRows:512,k=gate.inputSize,n=up.outputSize,d=down.outputSize;
   ops::Linear linear(backend.capabilities(), ops::Int8Activations::Off);
-  const auto pairPlan=decode?linear.decodePlan(up,1,ops::LinearEpilogue::GateUp,&gate):linear.prefillPlan(up,rows,ops::LinearEpilogue::UpWithGate);
-  const auto downPlan=decode?linear.decodePlan(down,1,ops::LinearEpilogue::Residual):linear.prefillPlan(down,rows,ops::LinearEpilogue::Residual);
+  const auto pairPlan=decode?linear.plan(up,SPLASH_TARGET_VERIFY_ROWS,ops::LinearEpilogue::GateUp,&gate):linear.plan(up,rows,ops::LinearEpilogue::UpWithGate);
+  const auto downPlan=decode?linear.plan(down,SPLASH_TARGET_VERIFY_ROWS,ops::LinearEpilogue::Residual):linear.plan(down,rows,ops::LinearEpilogue::Residual);
   const uint32_t storage=pairPlan.storageRows();auto sizes=pairPlan.scratchSize();sizes.include(downPlan.scratchSize());const auto work=scratch(backend,sizes);
   auto input=allocate(backend,uint64_t{storage}*k*2),residual=allocate(backend,uint64_t{storage}*d*2),gateScratch=allocate(backend,uint64_t{storage}*n*2);
   auto intermediateQ=allocate(backend,uint64_t{storage}*n*2),intermediateH=allocate(backend,uint64_t{storage}*n*2);
@@ -201,9 +201,9 @@ void pipeline(metal::MetalBackend &backend,model::WeightSource &source,const mod
     metal::CommandGraph graph;
     if(decode) {
       linear.add(graph,{.input=input,.output=intermediate,.gateScratch=gateScratch,.scratch=work},u,
-          linear.decodePlan(u,1,ops::LinearEpilogue::GateUp,&g),&g);
-      linear.add(graph,{.input=intermediate,.output=output,.residual=residual,.scratch=work},w,linear.decodePlan(w,1,ops::LinearEpilogue::Residual));
-    } else linear.addPrefillSwiGlu(graph,{&g,&u,&w},{input,gateScratch,intermediate,work},residual,output,rows);
+          linear.plan(u,SPLASH_TARGET_VERIFY_ROWS,ops::LinearEpilogue::GateUp,&g),&g);
+      linear.add(graph,{.input=intermediate,.output=output,.residual=residual,.scratch=work},w,linear.plan(w,SPLASH_TARGET_VERIFY_ROWS,ops::LinearEpilogue::Residual));
+    } else linear.addSwiGlu(graph,{&g,&u,&w},{input,gateScratch,intermediate,work},residual,output,rows);
     static_cast<void>(backend.submitCommandAsync(graph.dispatches()).wait());
   };
   run(gate,up,down,intermediateQ,outputQ);run(gateH,upH,downH,intermediateH,outputH);
@@ -297,7 +297,7 @@ int main(int argc,char **argv) {
         pipeline(backend,source,file,layer,i,true,false);
         pipeline(backend,source,file,layer,i,false,false);
         pipeline(backend,source,file,layer,i,false,true);
-        const auto g=layer.gateProjection.leadingRows(backend,4608),u=layer.upProjection.leadingRows(backend,4608),d=layer.downProjection.leadingInputs(4608);
+        const auto g=layer.gateProjection.rows(backend, {{0, 4608}}),u=layer.upProjection.rows(backend, {{0, 4608}}),d=layer.downProjection.leadingInputs(4608);
         check(backend,source,file.require(prefix+"ffn_gate.weight"),layer.gateProjection,g,ops::LinearEpilogue::None,i,"gate",{64,65,127,128,129,255,256,257,512,2048},"ane_leading_rows");
         check(backend,source,file.require(prefix+"ffn_up.weight"),layer.upProjection,u,ops::LinearEpilogue::UpWithGate,i,"up",{512},"ane_leading_rows");
         check(backend,source,file.require(prefix+"ffn_down.weight"),layer.downProjection,d,ops::LinearEpilogue::Residual,i,"down",{64,65,127,128,129,255,256,257,512,2048},"ane_leading_inputs");

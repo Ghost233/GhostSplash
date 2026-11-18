@@ -77,6 +77,7 @@ SERVER_FILES = (
     "origins.py",
     "serve_options.py",
     "startup_report.py",
+    "unix_socket.py",
     "thinking.py",
     "schema_validation.py",
     "crash_trace.py",

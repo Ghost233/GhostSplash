@@ -49,8 +49,8 @@ int main(int argc, char **argv) {
       for (const auto &operand : operands) {
         const auto &p = *operand.projection;
         maxK=std::max(maxK,p.inputSize); maxN=std::max(maxN,p.outputSize);
-        const auto plan = p.destination == ops::FloatOutput::Float32 ? linear.decodePlan(p,1) :
-                          linear.prefillPlan(p,prefill ? 2048 : 8,operand.epilogue);
+        const auto plan = p.destination == ops::FloatOutput::Float32 ? linear.plan(p,SPLASH_TARGET_VERIFY_ROWS) :
+                          linear.plan(p,prefill ? 2048 : 8,operand.epilogue);
         scratchSize.include(plan.scratchSize());
       }
       const uint32_t rows=prefill ? 2048 : 8;
@@ -72,8 +72,8 @@ int main(int argc, char **argv) {
           if (step==0 && columns==0) {
             auto blocks=p.blocks(); for (auto &s:blocks.segments) s.prefillHalf={};
             ops::Projection original(p.outputSize,p.inputSize,std::move(blocks)); original.destination=p.destination;
-            const auto plan=p.destination==ops::FloatOutput::Float32 ? linear.decodePlan(original,1) :
-                            linear.prefillPlan(original,rows,operand.epilogue);
+            const auto plan=p.destination==ops::FloatOutput::Float32 ? linear.plan(original,SPLASH_TARGET_VERIFY_ROWS) :
+                            linear.plan(original,rows,operand.epilogue);
             linear.add(c.graph,{.input=input,.output=output,.residual=auxiliary,.gateScratch=auxiliary,.scratch=scratch},original,plan);
           } else if (prefill) {
             const char ep=operand.epilogue==ops::LinearEpilogue::None ? 'a' : operand.epilogue==ops::LinearEpilogue::Residual ? 'r' : 'g';

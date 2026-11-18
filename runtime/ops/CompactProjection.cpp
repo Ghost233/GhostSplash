@@ -104,7 +104,7 @@ CompactProjectionValidation validateCompactProjection(
   for (const auto &[projection, output] :
        std::array<std::pair<const Projection *, metal::MetalBuffer>, 2>{{{&source, fullOutput}, {&compact, compactOutput}}}) {
     const auto plan = Linear::plan({{projection->outputSize, projection->inputSize}, rows,
-                                    LinearPhase::Decode, LinearEpilogue::None},
+                                    LinearEpilogue::None},
                                    {LinearTile::GgufStaged, 1, false, false}, FloatOutput::Float32);
     static_cast<void>(linear.add(graph, {.input = input, .output = output}, *projection, plan));
   }

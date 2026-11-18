@@ -180,29 +180,36 @@ def expected_attention(root):
     """Verify the generator's exact matrix-only override snapshot."""
     source = (root / "runtime/ops/PagedAttention.cpp").read_text()
     old = (
-        "compact && layout.format == kv::Format::Int8\n"
-        "                              ? 1U : prefillSplits(tiles, pages, variant.windowTokens, calibration.prefillPagesPerSplit);"
+        "compact && chunk.chunk_tokens == 32 && tileRows == 16 && layout.format == kv::Format::Int8\n"
+        "                                ? 1U : attentionSplits(tiles, pages, variant.windowTokens, calibration.pagesPerSplit, tileRows);"
     )
-    replacements = (
-        (
-            old,
-            "compact\n"
-            "                              ? matrixTailSplits() : prefillSplits(tiles, pages, variant.windowTokens, calibration.prefillPagesPerSplit);",
-        ),
-        (
-            "namespace splash::ops {",
-            "namespace splash::ops {\nuint32_t matrixTailSplits();\nvoid matrixRecordTailSplit(uint32_t rows, uint32_t splits);",
-        ),
-        (
-            "  const kv::PrefillAttentionParams params{",
-            "  matrixRecordTailSplit(plan.rows, plan.splits);\n  const kv::PrefillAttentionParams params{",
-        ),
-    )
-    for before, after in replacements:
-        matrix.require(
-            source.count(before) == 1, "matrix attention generator contract changed"
+    if source.count(old) != 1:
+        raise matrix.MatrixError(
+            "production tail split policy changed; review matrix override"
         )
-        source = source.replace(before, after, 1)
+    source = source.replace(
+        old,
+        "compact && chunk.chunk_tokens == 32 && tileRows == 16\n"
+        "                                ? matrixTailSplits() : attentionSplits(tiles, pages, variant.windowTokens, calibration.pagesPerSplit, tileRows);",
+    )
+    anchor = "namespace splash::ops {"
+    if source.count(anchor) != 1:
+        raise matrix.MatrixError("attention namespace anchor changed")
+    source = source.replace(
+        anchor,
+        anchor
+        + "\nuint32_t matrixTailSplits();\nvoid matrixRecordTailSplit(uint32_t rows, uint32_t splits);",
+        1,
+    )
+    encode_anchor = "    plan.sequences_[plan.sequenceCount_++] = {chunk.chunk_tokens, chunk.committed_tokens, 0, splits};"
+    if source.count(encode_anchor) != 1:
+        raise matrix.MatrixError("attention encode anchor changed")
+    source = source.replace(
+        encode_anchor,
+        "    if (compact && tileRows == 16) matrixRecordTailSplit(chunk.chunk_tokens, splits);\n"
+        + encode_anchor,
+        1,
+    )
     return source
 
 

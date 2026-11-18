@@ -1,16 +1,21 @@
 #include "ModelFactory.hpp"
-#include "model/ExpertStore.hpp"
 #include "AwakeClock.hpp"
 #include "model/ModelSizing.hpp"
 #include <chrono>
 #include <optional>
 #include <type_traits>
 #include "model/DraftCheckpoint.hpp"
+#include "model/ExpertStore.hpp"
 #include "model/GgufTarget.hpp"
+#include "model/QwenState.hpp"
 #include "model/QwenTargetLoader.hpp"
 #include "model/SafetensorsTarget.hpp"
+#include "model/SparseRowStore.hpp"
 #include "model/VisionLoader.hpp"
 
+#include <sys/sysctl.h>
+
+#include <array>
 #include <functional>
 #include <stdexcept>
 #include <string_view>
@@ -95,6 +100,60 @@ StreamedParts StreamedParts::loaded(const LoadedModel &model, bool kv) noexcept 
   return {.experts = model.expertStore() != nullptr, .tableRowBytes = table ? table->table().rowBytes : 0, .kv = kv};
 }
 
+namespace {
+
+// The target of `descriptor` in `root`, its images loaded into `images` as
+// `options` says.
+TargetWeights loadTarget(metal::MetalBackend &backend, WeightImages &images, const std::filesystem::path &root,
+                         const ModelDescriptor &descriptor, const ModelLoadOptions &options) {
+  // The weights that stream from their files read on the engine's readers.
+  const ExpertStoreOptions experts{.memoryBytes = options.expertMemoryBytes,
+                                   .floorBytes = options.expertFloorBytes,
+                                   .floorShare = options.expertFloorShare,
+                                   .readers = options.readers};
+  return std::visit(
+      [&](const auto &layout) -> TargetWeights {
+        const std::filesystem::path directory = root / "target";
+        switch (descriptor.targetSource) {
+        case TargetSource::Safetensors: {
+          if constexpr (std::remove_cvref_t<decltype(layout)>::loadsSafetensors) {
+            SafetensorsTargetLoader loader(backend, images, directory, layout, experts);
+            return readTarget(backend, layout, std::ref(loader));
+          } else {
+            throw std::invalid_argument(std::string(layout.family) + " loads from a GGUF only");
+          }
+        }
+        case TargetSource::Gguf: {
+          // A streamed table's store: its memory and readers here, the rows
+          // a step stages and prefetches from the family.
+          SparseRowStoreOptions table = streamedTableRows(layout);
+          table.cacheBytes = options.streamedTableBytes;
+          table.readers = options.readers;
+          GgufTargetLoader loader(backend, images, findTargetGgufs(directory), layout.ggufArchitecture, layout, table,
+                                  experts);
+          return readTarget(backend, layout, std::ref(loader));
+        }
+        }
+        throw std::invalid_argument("unknown target source");
+      },
+      descriptor.target);
+}
+
+} // namespace
+
+QwenTargetGeometry plannedTargetGeometry(metal::MetalBackend &backend, const std::filesystem::path &root,
+                                         const ModelDescriptor &descriptor, uint64_t streamedTableBytes,
+                                         std::shared_ptr<SsdReaders> readers) {
+  if (!descriptor.valid()) throw std::invalid_argument("model descriptor is invalid");
+  // Released before the first image, the images load reserved.
+  WeightImages images(backend, descriptor.sourceIdentity);
+  images.release();
+  const TargetWeights target = loadTarget(backend, images, root, descriptor,
+                                          {.streamedTableBytes = streamedTableBytes, .readers = std::move(readers)});
+  return std::visit(
+      [&](const auto &weights) { return qwenTargetGeometry(weights, descriptor.draft.targetLayerIds()); }, target);
+}
+
 LoadedModel loadModel(metal::MetalBackend &backend,
                               const std::filesystem::path &root,
                               const ModelDescriptor &descriptor,
@@ -120,37 +179,7 @@ LoadedModel loadModel(metal::MetalBackend &backend,
   std::optional<DraftCheckpointLoader> draft;
   if (result.descriptor.hasDraft())
     draft.emplace(backend, images, root / "draft", result.descriptor.draft);
-  // The weights that stream from their files read on the engine's readers.
-  const ExpertStoreOptions experts{.memoryBytes = options.expertMemoryBytes,
-                                   .floorBytes = options.expertFloorBytes,
-                                   .floorShare = options.expertFloorShare,
-                                   .readers = options.readers};
-  result.target = std::visit(
-      [&](const auto &layout) -> TargetWeights {
-        const std::filesystem::path directory = root / "target";
-        switch (result.descriptor.targetSource) {
-        case TargetSource::Safetensors: {
-          if constexpr (std::remove_cvref_t<decltype(layout)>::loadsSafetensors) {
-            SafetensorsTargetLoader loader(backend, images, directory, layout, experts);
-            return readTarget(backend, layout, std::ref(loader));
-          } else {
-            throw std::invalid_argument(std::string(layout.family) + " loads from a GGUF only");
-          }
-        }
-        case TargetSource::Gguf: {
-          // A streamed table's store: its memory and readers here, the rows
-          // a step stages and prefetches from the family.
-          SparseRowStoreOptions table = streamedTableRows(layout);
-          table.cacheBytes = options.streamedTableBytes;
-          table.readers = options.readers;
-          GgufTargetLoader loader(backend, images, findTargetGgufs(directory), layout.ggufArchitecture, layout, table,
-                                  experts);
-          return readTarget(backend, layout, std::ref(loader));
-        }
-        }
-        throw std::invalid_argument("unknown target source");
-      },
-      result.descriptor.target);
+  result.target = loadTarget(backend, images, root, result.descriptor, options);
   if (draft) result.draft = loadDFlashDraftWeights(backend, *draft, result.descriptor.draft);
   result.vision = loadVisionWeights(backend, images, vision.get());
 
@@ -191,6 +220,27 @@ uint64_t modelWeightBytes(const std::filesystem::path &root, const ModelDescript
   const StreamableWeights weights =
       streamableWeights(root, descriptor, {.streamExperts = true, .streamTable = true}, ffn);
   return weights.loadedBytes + weights.expertBytes + weights.tableBytes;
+}
+
+std::string stepCostsKey(const LoadedModel &model, const kv::PageStorage &kvPages,
+                         const QwenStateStorage &stateStorage, const ops::ExecutionPlans &operators,
+                         const metal::MetalBackend &backend, std::string_view buildId) {
+  // The macOS version and build, as the kernel names them.
+  const auto kernel = [](const char *name) {
+    std::array<char, 64> value{};
+    size_t size = value.size();
+    return sysctlbyname(name, value.data(), &size, nullptr, 0) ? std::string() : std::string(value.data());
+  };
+  const ExpertStoreStats experts = model.expertStore() ? model.expertStore()->stats() : ExpertStoreStats{};
+  const SparseRowStore *table = model.streamedTable();
+  return "verify budget step costs models " + model.manifestFingerprintSha256 + " kv " +
+         std::string(kv::formatName(kvPages.layout().format)) + " state " +
+         std::string(ops::formatName(stateStorage.layout().target.format)) + " int8 activations " +
+         std::to_string(operators.linear().int8Activations() == ops::Int8Activations::On) + " experts " +
+         std::to_string(experts.capBytes) + " floor " + std::to_string(experts.floorBytes) + " table " +
+         std::to_string(table ? table->committedBytes() : 0) + " device " + backend.capabilities().deviceName +
+         " macos " + kernel("kern.osproductversion") + " " + kernel("kern.osversion") + " build " +
+         std::string(buildId) + " lanes ";
 }
 
 } // namespace splash::model

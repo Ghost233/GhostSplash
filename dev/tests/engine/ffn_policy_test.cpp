@@ -18,11 +18,11 @@ int main(int argc, char **argv) {
   DeviceCapabilities device;
   device.appleGpuFamily = 10; device.gpuCoreCount = 20;
   ops::Linear linear(device, ops::Int8Activations::Off);
-  const auto small = linear.prefillPlan(down, 8, ops::LinearEpilogue::Residual);
-  const auto decode = linear.decodePlan(down, 1, ops::LinearEpilogue::Residual);
-  test::require(small.workload().phase == ops::LinearPhase::Prefill && decode.workload().phase == ops::LinearPhase::Decode,
+  const auto small = linear.plan(down, 8, ops::LinearEpilogue::Residual);
+  const auto decode = linear.plan(down, SPLASH_TARGET_VERIFY_ROWS, ops::LinearEpilogue::Residual);
+  test::require(small.workload().rows == 8 && decode.workload().rows == SPLASH_TARGET_VERIFY_ROWS,
       "small prefill must not stand for a real decode plan");
-  const auto large = linear.prefillPlan(view, 512, ops::LinearEpilogue::Residual);
+  const auto large = linear.plan(view, 512, ops::LinearEpilogue::Residual);
   test::require(ops::ffnPrefillKernel(view, large) == ops::FfnPrefillKernel::M64N32 &&
       ops::ffnPrefillKernel(view, decode) == ops::FfnPrefillKernel::Baseline,
       "target FFN candidate leaked into decode or did not reach ANE views");
@@ -37,7 +37,7 @@ int main(int argc, char **argv) {
       !ops::ffnPrefillGateUpEligible({&gate,&up,&down},33), "fused FFN eligibility ignored its row limit");
   auto iq = ops::Projection(9216,2560,ops::BlockWeights{{ops::QuantizedSegment::planes(GGUF_FMT_IQ4XS,9216,2560,{},{},{})}});
   iq.ffn = {ops::FfnRole::Up,ops::FfnPrefillVariant::Q4KGroupScale};
-  test::require(ops::ffnPrefillKernel(iq,linear.prefillPlan(iq,512,ops::LinearEpilogue::None)) == ops::FfnPrefillKernel::Baseline,
+  test::require(ops::ffnPrefillKernel(iq,linear.plan(iq,512,ops::LinearEpilogue::None)) == ops::FfnPrefillKernel::Baseline,
       "group-scale candidate treated a codebook format as uniform integers");
   metal::CommandGraph graph;
   graph.add("unrelated_attention", {}, metal::DispatchSize{1,1,1});

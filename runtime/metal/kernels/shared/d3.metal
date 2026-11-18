@@ -1,5 +1,8 @@
 #include "metal/abi/D3.h"
 #include "metal/abi/KvCodec.h"
+#include "metal/kernels/common/activation.h"
+#include "metal/kernels/common/kv_hadamard.h"
+#include "metal/kernels/common/rms_inverse.h"
 #include <metal_stdlib>
 #include <MetalPerformancePrimitives/MetalPerformancePrimitives.h>
 using namespace metal;
@@ -160,4 +163,77 @@ kernel void d3_decode_kv(device const uchar *codes [[buffer(0)]],device bfloat *
   bfloat value=bfloat(splash_q4h_unpack(codes[destination*128+tid/2],tid));
   if(tensor)decoded[(head*p.stride+token)*256+tid]=value;
   else keys[(head*p.stride+token)*256+tid]=value;
+}
+
+// Decision encoders stage contiguous Q/K/V for their bidirectional attention.
+// The serving path writes K/V to pages instead (shared/attention_qkv.metal).
+template <class W, bool Rotate>
+inline void d3_project_row(device const bfloat *packed, device const W *qNorm,
+                           device const W *kNorm, device const float *cosines,
+                           device const float *sines, device bfloat *queries,
+                           device bfloat *keys, device bfloat *values,
+                           constant D3ProjectionParams &p, uint task, uint dimension,
+                           uint lane, uint simdGroup, threadgroup float *sums,
+                           threadgroup bfloat *normalized, threadgroup float *rotation) {
+  constexpr uint D = 256, RotaryPairs = 32, Group = 4;
+  const uint queryTasks = p.tokens * p.query_heads;
+  const bool query = task < queryTasks;
+  const uint localTask = query ? task : task - queryTasks;
+  const uint headCount = query ? p.query_heads : p.kv_heads;
+  const uint row = localTask / headCount, head = localTask % headCount;
+  const uint rowWidth = 2 * (p.query_heads + p.kv_heads) * D;
+  device const bfloat *source = packed + ulong(row) * rowWidth +
+      (query ? head * 2 * D : (p.query_heads * 2 + head) * D);
+  device bfloat *output = query ? queries + ((ulong(head / Group) * p.stride + row) * Group + head % Group) * D
+                                : keys + (ulong(head) * p.stride + row) * D;
+  const float element = float(source[dimension]);
+  const float inverse = rms_inverse_of_sums<D / 32>(element * element, D, sums, dimension, lane, simdGroup);
+  normalized[dimension] = bfloat(element * inverse * float((query ? qNorm : kNorm)[dimension]));
+  threadgroup_barrier(mem_flags::mem_threadgroup);
+  bfloat value = normalized[dimension];
+  if (dimension < 2 * RotaryPairs) {
+    const uint pair = dimension % RotaryPairs;
+    const float first = float(normalized[pair]), second = float(normalized[pair + RotaryPairs]);
+    const float c = cosines[ulong(row) * RotaryPairs + pair], s = sines[ulong(row) * RotaryPairs + pair];
+    value = bfloat(dimension < RotaryPairs ? first * c - second * s : second * c + first * s);
+  }
+  if constexpr (Rotate) output[dimension] = splash_kv_rotate_query_key(float(value), rotation, dimension);
+  else output[dimension] = value;
+  if (!query) {
+    value = source[p.kv_heads * D + dimension];
+    if constexpr (Rotate) value = splash_kv_rotate_value(float(value), rotation, dimension);
+    values[(ulong(head) * D + dimension) * p.stride + row] = value;
+  }
+}
+
+#define D3_PROJECT(Name, W, Rotate) \
+  kernel void Name(device const bfloat *packed [[buffer(0)]], device const W *qNorm [[buffer(1)]], \
+                   device const W *kNorm [[buffer(2)]], device const float *cosines [[buffer(3)]], \
+                   device const float *sines [[buffer(4)]], device bfloat *queries [[buffer(5)]], \
+                   device bfloat *keys [[buffer(6)]], device bfloat *values [[buffer(7)]], \
+                   constant D3ProjectionParams &p [[buffer(8)]], uint task [[threadgroup_position_in_grid]], \
+                   uint dimension [[thread_index_in_threadgroup]], uint lane [[thread_index_in_simdgroup]], \
+                   uint simdGroup [[simdgroup_index_in_threadgroup]]) { \
+    threadgroup float sums[8]; \
+    threadgroup bfloat normalized[256]; \
+    threadgroup float rotation[Rotate ? 256 : 1]; \
+    d3_project_row<W, Rotate>(packed, qNorm, kNorm, cosines, sines, queries, keys, values, p, \
+                              task, dimension, lane, simdGroup, sums, normalized, rotation); \
+  }
+D3_PROJECT(d3_project, bfloat, false)
+D3_PROJECT(d3_project_f32, float, false)
+D3_PROJECT(d3_project_q4h, bfloat, true)
+D3_PROJECT(d3_project_q4h_f32, float, true)
+#undef D3_PROJECT
+
+kernel void d3_gate(device const bfloat *packed [[buffer(0)]], device const bfloat *attention [[buffer(1)]],
+                    device bfloat *hidden [[buffer(2)]], constant D3ProjectionParams &p [[buffer(3)]],
+                    uint index [[thread_position_in_grid]]) {
+  constexpr uint D = 256, Group = 4;
+  const uint width = p.query_heads * D;
+  if (index >= p.tokens * width) return;
+  const uint row = index / width, head = (index % width) / D, dimension = index % D;
+  const ulong packedOffset = ulong(row) * 2 * (p.query_heads + p.kv_heads) * D + (head * 2 + 1) * D + dimension;
+  const ulong attentionOffset = ((ulong(head / Group) * p.stride + row) * Group + head % Group) * D + dimension;
+  hidden[index] = bfloat(float(attention[attentionOffset]) * splash_sigmoid(float(packed[packedOffset])));
 }

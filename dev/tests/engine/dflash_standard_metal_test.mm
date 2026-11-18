@@ -166,20 +166,20 @@ void run(MetalBackend &backend, bool causal) {
   weights.hiddenNorm = {ones(backend, Hidden), false};
   const auto &linear = operators.draftLinear();
   const auto &target = operators.linear();
-  const DFlashDraft draft(weights, backend, operators);
+  const DFlashDraft draft(weights, backend, operators, head, {});
   const uint32_t storageLanes = draft.decodeStorageLanes(1);
   require(storageLanes >= 1 && storageLanes <= ExecutionLimits::maximumBatchWidth,
           "standard draft storage planning treated absent dynamic projections as matrices");
   LinearScratchSize size;
   for (const auto *p : {&layer.qkvProjection, &layer.outputProjection, &layer.upProjection,
                         &layer.downProjection, &weights.contextProjection})
-    size.include(linear.decodeScratchSize(p->shape()));
-  size.include(linear.decodeScratchSize({weights.layout.contextKvSize(), Hidden}));
-  size.include(target.decodeScratchSize(head.shape()));
+    size.include(linear.scratchSize(p->shape(), Rows));
+  size.include(linear.scratchSize({weights.layout.contextKvSize(), Hidden}, Rows));
+  size.include(target.scratchSize(head.shape(), Rows));
   const LinearScratch scratch{allocated(backend,size.input), allocated(backend,size.sums),
       allocated(backend,size.partials), allocated(backend,size.counters), allocated(backend,size.rotated)};
   const auto aw = DraftAttention::plan(weights.layout.attentionShape(), 1).workspace();
-  const uint32_t storageRows = std::max(storageLanes * Rows, target.decodeStorageRows(Rows, head.shape()));
+  const uint32_t storageRows = std::max(storageLanes * Rows, target.storageRows(Rows, head.shape()));
   const auto hidden = [&] { return allocated(backend, storageRows * Hidden * 2); };
   DFlashDecodeBuffers buffers;
   buffers.linearScratch=scratch; buffers.hidden={hidden(), hidden()}; buffers.normalized=hidden();
@@ -232,28 +232,32 @@ void run(MetalBackend &backend, bool causal) {
     context.contextKv = allocated(backend,
         uint64_t{storageRows} * weights.layout.contextKvSize() * 2);
     context.ropeCos = buffers.ropeCos; context.ropeSin = buffers.ropeSin;
-    context.retainedCounts = allocated(backend, sizeof(uint32_t));
+    context.retainedRows = allocated(backend, sizeof(uint32_t));
+    context.laneRows = allocated(backend, sizeof(LaneRows));
+    *static_cast<LaneRows *>(context.laneRows.contents()) = {0, Rows};
+    *static_cast<uint32_t *>(context.retainedRows.contents()) = (uint32_t{1} << Rows) - 1;
+    const StepRows step{1, Rows, Rows};
     context.persistentKeys = buffers.persistentKeys;
     context.persistentValues = buffers.persistentValues;
     const std::array<uint32_t, 1> starts{0};
-    if (linear.decodePlan(weights.contextProjection, 1).storageRows() > Rows) {
+    if (linear.plan(weights.contextProjection, Rows).storageRows() > Rows) {
       auto shortContext = context;
       shortContext.capturedTargetHidden = backend.view(context.capturedTargetHidden, 0,
           uint64_t{Rows} * weights.layout.targetHiddenSize() * 2);
       metal::CommandGraph refused;
-      splash::test::rejects([&] { draft.addContextCommit(refused, shortContext, starts); },
+      splash::test::rejects([&] { draft.addContextCommit(refused, shortContext, starts, step); },
           "projection input buffer holds", "context FC accepted an unpadded captured input view");
       require(refused.empty(), "short context FC input encoded a dispatch before rejection");
     }
     metal::CommandGraph contextGraph;
-    draft.addContextCommit(contextGraph, context, starts);
+    draft.addContextCommit(contextGraph, context, starts, step);
     require(!contextGraph.empty(), "padded standard context commit encoded no FC/normalization graph");
     std::cout << "standard context graph: PASS rows=" << Rows
               << " storage_rows=" << storageRows << '\n';
   }
   metal::CommandGraph graph;
   const std::array<uint32_t,1> lengths{0};
-  draft.addDecode(graph,buffers,head,lengths);
+  draft.addDecode(graph, buffers, {lengths, {}, {}});
   for (const auto &dispatch : graph.dispatches()) {
     require(dispatch.pipelineName.find("convolution") == std::string::npos,
             "standard DFlash incorrectly dispatched a convolution");
@@ -308,7 +312,7 @@ void run(MetalBackend &backend, bool causal) {
     const size_t row = i / 1024, head = (i % 1024) / Head, dim = i % Head;
     return double(bf16ToFloat(storedKeys[(head * Rows + row) * Head + dim]));
   }, 0.025, 0.00025);
-  compare("attention_reorder", attended, bfValues(buffers.proposalQkv), 0.025, 0.00025);
+  compare("attention", attended, bfValues(buffers.attention), 0.025, 0.00025);
   compare("attention_residual", residual, bfValues(buffers.residual), 0.025, 0.00025);
   compare("post_attention_norm", normalized, bfValues(buffers.normalized), 0.025, 0.00025);
   compare("SwiGLU", glu, bfValues(buffers.intermediate), 0.025, 0.00025);

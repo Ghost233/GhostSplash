@@ -23,11 +23,12 @@ kernel void gdn_single_vh32(device const bfloat *packed [[buffer(0)]],
   const uint keyHead = head / 2, qChannel = keyHead * HeadDim + tid,
              kChannel = KeyWidth + qChannel, vChannel = 2 * KeyWidth + head * HeadDim + tid;
   const bool sharedWriter = (head & 1) == 0;
-  const GdnConvHistory history{convIn, packed, ConvDim, PackedWidth, 0};
-  const GdnConvHistory carried{convIn, packed, ConvDim, PackedWidth, 1};
-  const float query = float(gdn_conv_silu(packed, history, convWeights, PackedWidth, 0, qChannel));
-  const float key = float(gdn_conv_silu(packed, history, convWeights, PackedWidth, 0, kChannel));
-  const bfloat value = gdn_conv_silu(packed, history, convWeights, PackedWidth, 0, vChannel);
+  const GdnConvHistory history = gdn_conv_history(convIn, packed, ConvDim, PackedWidth, 0);
+  const GdnConvHistory carried = gdn_conv_history(convIn, packed, ConvDim, PackedWidth, 1);
+  const GdnConvTaps taps = gdn_conv_taps(packed, PackedWidth, history, 0);
+  const float query = float(gdn_conv_silu(taps, convWeights, qChannel));
+  const float key = float(gdn_conv_silu(taps, convWeights, kChannel));
+  const bfloat value = gdn_conv_silu(taps, convWeights, vChannel);
   threadgroup float reductions[8];
   const float qSum = simd_sum(query * query), kSum = simd_sum(key * key);
   if (lane == 0) { reductions[simdgroup] = qSum; reductions[4 + simdgroup] = kSum; }

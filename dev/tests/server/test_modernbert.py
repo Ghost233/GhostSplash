@@ -1,6 +1,11 @@
 import unittest
 from unittest.mock import Mock
 
+from tokenizers import Tokenizer, models, pre_tokenizers
+from transformers import PreTrainedTokenizerFast
+
+from dev.tests.server.test_judgments import TURNS_TEMPLATE
+from dev.tests.server_fixtures import make_frontend
 from server import protocol
 from server.dialects import scoring as judgments
 from server.modernbert import ModernBertScorer
@@ -23,6 +28,34 @@ class ModernBertScorerTests(unittest.TestCase):
                 "chat_template": "[CLS]{{ type }}[SEP]{% for o in options %}[MASK]{{ o.key }}{% endfor %}[SEP]{{ state }}[SEP]",
             },
         )
+
+    def test_wordpiece_frontend_uses_the_decision_scorer(self):
+        vocab = {"[UNK]": 0, "[SEP]": 1, "[CLS]": 2, "[MASK]": 3}
+        backend = Tokenizer(models.WordPiece(vocab, unk_token="[UNK]"))
+        backend.pre_tokenizer = pre_tokenizers.BertPreTokenizer()
+        backend.add_special_tokens(list(vocab))
+        tokenizer = PreTrainedTokenizerFast(tokenizer_object=backend)
+        tokenizer.chat_template = TURNS_TEMPLATE
+        app = make_frontend(
+            tokenizer,
+            None,
+            "test-model",
+            8192,
+            1,
+            1,
+            vision=False,
+            decision_config={
+                "type": "laya",
+                "head_size": 1,
+                "temperatures": {},
+                "max_head_tokens": 192,
+                "mask_token_id": vocab["[MASK]"],
+                "sep_token_id": vocab["[SEP]"],
+                "chat_template": "[CLS]{{ type }}[SEP]{% for o in options %}[MASK]{{ o.key }}{% endfor %}[SEP]{{ state }}[SEP]",
+            },
+        )
+        self.assertIsInstance(app.decision_scorer, ModernBertScorer)
+        self.assertIsNone(app.prompt_tokenizer)
 
     def test_per_type_and_option_count_temperature(self):
         scorer = self.scorer()
