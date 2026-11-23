@@ -206,6 +206,10 @@ NativeArguments parseNativeArguments(int argc, const char *const *argv) {
       if (value != "on" && value != "off")
         throw UsageError("--ane requires on or off");
       result.neuralEngine = value == "on";
+    } else if (option == "--ane-calibration") {
+      if (value != "again")
+        throw UsageError("--ane-calibration requires again");
+      result.recalibrateAne = true;
     } else if (option == "--ane-ffn-share") {
       if (value == "auto") aneShare.reset();
       else aneShare = parseRange(option, value, 1);
@@ -244,6 +248,10 @@ NativeArguments parseNativeArguments(int argc, const char *const *argv) {
       if (value != "auto" && value != "all")
         throw UsageError("--verify-rows requires auto or all");
       result.verifyRows = value == "all" ? model::VerifyRows::All : model::VerifyRows::Auto;
+    } else if (option == "--max-concurrent-requests") {
+      if (!parsePositive(value, result.lanes) || result.lanes > model::ExecutionLimits::maximumBatchWidth)
+        throw UsageError("--max-concurrent-requests requires an integer in [1, " +
+                         std::to_string(model::ExecutionLimits::maximumBatchWidth) + "]");
     } else if (option == "--relaunch-context") {
       relaunchContext = value;
     } else {

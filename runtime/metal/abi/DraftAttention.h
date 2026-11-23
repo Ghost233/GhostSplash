@@ -67,8 +67,8 @@ struct DraftAttentionBatchParams {
   uint32_t causal;
 };
 
-static_assert(sizeof(DraftAttentionBatchParams) == 36,
-              "Draft attention parameters are 36 bytes on both sides");
+static_assert(sizeof(DraftAttentionBatchParams) == 20 + 4 * SPLASH_MAXIMUM_BATCH_WIDTH,
+              "Draft attention parameters are the same size on both sides");
 
 struct DraftContextParams {
   uint32_t tokens;
@@ -91,8 +91,8 @@ struct DraftContextBatchParams {
   uint32_t sliding_window;
 };
 
-static_assert(sizeof(DraftContextBatchParams) == 24,
-              "Draft context commit parameters are 24 bytes on both sides");
+static_assert(sizeof(DraftContextBatchParams) == 8 + 4 * SPLASH_MAXIMUM_BATCH_WIDTH,
+              "Draft context commit parameters are the same size on both sides");
 
 // A context window holds, per ring slot, the draft's context row, from which
 // every layer's ring keys and values are computed: 4-bit codes over groups of

@@ -84,7 +84,7 @@ struct D3::Impl {
     }
   }
   Impl(metal::MetalBackend &b, const std::filesystem::path &path, uint32_t capacity, uint64_t limit, bool quantized)
-      : backend(b), linear(b.capabilities(), ops::Int8Activations::Off), images(b,"d3"), context(capacity), q4h(quantized), maximum(limit) {
+      : backend(b), linear(b.capabilities(), ops::Int8Activations::Off, ops::StepKind::Prefill), images(b,"d3"), context(capacity), q4h(quantized), maximum(limit) {
     if (!context || context>262144 || !maximum) throw std::invalid_argument("invalid D3 context or memory limit");
     auto configPath = path.parent_path().parent_path()/"config.json";
     if (std::filesystem::file_size(configPath)>8*1024*1024) throw GgufError("D3 config exceeds size limit");
@@ -224,7 +224,7 @@ struct D3::Impl {
     for (const auto &image : in.images) {
       const auto grid = image.grid();
       auto pixels = allocate(image.pixelBytes(), "pplx-image-pixels");
-      auto embedding = allocate(uint64_t{ops::Vision::embeddingRows(grid)} * d.hiddenSize * 2, "pplx-image-embedding");
+      auto embedding = allocate(uint64_t{grid.mergedTokens()} * d.hiddenSize * 2, "pplx-image-embedding");
       std::memcpy(pixels.contents(), in.pixels.data() + pixelOffset, image.pixelBytes());
       pixelOffset += image.pixelBytes();
       vision->encode(g, grid, pixels, embedding);

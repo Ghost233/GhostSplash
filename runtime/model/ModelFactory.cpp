@@ -114,21 +114,21 @@ TargetWeights loadTarget(metal::MetalBackend &backend, WeightImages &images, con
   return std::visit(
       [&](const auto &layout) -> TargetWeights {
         const std::filesystem::path directory = root / "target";
+        // A streamed table's store: its memory and readers here, the rows a
+        // step stages and prefetches from the family.
+        SparseRowStoreOptions table = streamedTableRows(layout);
+        table.cacheBytes = options.streamedTableBytes;
+        table.readers = options.readers;
         switch (descriptor.targetSource) {
         case TargetSource::Safetensors: {
           if constexpr (std::remove_cvref_t<decltype(layout)>::loadsSafetensors) {
-            SafetensorsTargetLoader loader(backend, images, directory, layout, experts);
+            SafetensorsTargetLoader loader(backend, images, directory, layout, table, experts);
             return readTarget(backend, layout, std::ref(loader));
           } else {
             throw std::invalid_argument(std::string(layout.family) + " loads from a GGUF only");
           }
         }
         case TargetSource::Gguf: {
-          // A streamed table's store: its memory and readers here, the rows
-          // a step stages and prefetches from the family.
-          SparseRowStoreOptions table = streamedTableRows(layout);
-          table.cacheBytes = options.streamedTableBytes;
-          table.readers = options.readers;
           GgufTargetLoader loader(backend, images, findTargetGgufs(directory), layout.ggufArchitecture, layout, table,
                                   experts);
           return readTarget(backend, layout, std::ref(loader));

@@ -5,6 +5,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import mock
 
+import transformers
 from tokenizers import Regex, Tokenizer, decoders, models, normalizers, pre_tokenizers
 from transformers.utils import logging as transformers_logging
 
@@ -116,21 +117,20 @@ class TokenizerContractTests(unittest.TestCase):
         ):
             generation_constraints.check_capabilities(tokenizer, QWEN, READY)
 
-    def test_startup_rejects_tokenizer_before_starting_the_native_worker(self):
+    def test_startup_rejects_tokenizer(self):
         args = server.parse_args(["model", "--model", "owner/model"])
         tokenizer = self.tokenizer()
         tokenizer.get_vocab()["</think>"] = 0
-        http = mock.Mock()
         with (
             mock.patch.object(server, "parse_args", return_value=args),
             unprepared_hold(),
             mock.patch.object(server.signal, "signal"),
             mock.patch.object(server, "load_thinking_key", return_value=None),
             mock.patch.object(
-                server.AutoTokenizer, "from_pretrained", return_value=tokenizer
+                transformers.AutoTokenizer, "from_pretrained", return_value=tokenizer
             ),
-            mock.patch.object(server, "FrontendServer", return_value=http),
-            mock.patch.object(server.engine_runtime, "MultiplexedRuntime") as native,
+            mock.patch.object(server, "FrontendServer"),
+            mock.patch.object(server.engine_runtime, "MultiplexedRuntime"),
             mock.patch("sys.stderr", new_callable=io.StringIO) as stderr,
             mock.patch("sys.stdout", new_callable=io.StringIO),
             self.assertRaises(SystemExit) as raised,
@@ -139,9 +139,6 @@ class TokenizerContractTests(unittest.TestCase):
         self.assertEqual(raised.exception.code, 1)
         console_written()
         self.assertIn("tokenizer must encode", stderr.getvalue())
-        native.assert_not_called()
-        http.server_activate.assert_not_called()
-        http.server_close.assert_called_once()
 
 
 class TokenizerLoadingTests(unittest.TestCase):
@@ -180,7 +177,7 @@ class TokenizerLoadingTests(unittest.TestCase):
         def capture(tokenizer, chat_format):
             self.assertIs(chat_format, QWEN)
             captured.append(tokenizer)
-            # Stop before native startup; this fixture tests the real CPU loader.
+            # Stop after loading the tokenizer, before waiting for the mocked engine.
             raise KeyboardInterrupt
 
         logger = transformers_logging.get_logger(
@@ -209,7 +206,8 @@ class TokenizerLoadingTests(unittest.TestCase):
             mock.patch.object(logger, "warning") as warning,
         ):
             server.main()
-        native.assert_not_called()
+        native.return_value.start.assert_called_once_with()
+        native.return_value.close.assert_called_once()
         self.assertEqual(len(captured), 1)
         return captured[0], warning
 

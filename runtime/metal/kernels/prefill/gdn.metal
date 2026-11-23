@@ -339,6 +339,7 @@ GDN_GATE_PREFILL_ENTRY(prefill_gdn_gate_vh16_f32, 16, 16, 128, 6144, 8448, float
 GDN_GATE_PREFILL_ENTRY(prefill_gdn_gate_vh64, 16, 64, 128, 12288, 20736, bfloat)
 GDN_GATE_PREFILL_ENTRY(prefill_gdn_gate_vh64_f32, 16, 64, 128, 12288, 20736,
                        float)
-// Qwen3.8-Flash-Next loads from GGUFs only, whose norms are F32.
+// Qwen3.8-Flash-Next's norms load as F32 from its GGUFs and its MLX images
+// (model/SafetensorsImage.hpp float32Norms).
 GDN_GATE_PREFILL_ENTRY(prefill_gdn_gate_p16512_f32, 16, 48, 128, 10240, 16512, float)
 #undef GDN_GATE_PREFILL_ENTRY

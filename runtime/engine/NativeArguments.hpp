@@ -68,6 +68,10 @@ struct NativeArguments final {
   // Neural Engine when that is faster (splash serve --disable-ane turns it
   // off).
   bool neuralEngine = true;
+  // --ane-calibration again: the split's start calibrates again instead of
+  // taking this Mac's record (splash serve --recalibrate-ane,
+  // AneFfnSetting::recalibrate).
+  bool recalibrateAne = false;
   AneFfnSetting aneFfn{};
   model::OptionalFeatures optionalFeatures{};
   // --ple-memory BYTES|auto|off and --expert-memory BYTES|auto|off: a
@@ -93,6 +97,9 @@ struct NativeArguments final {
   // --verify-rows auto|all: the rows of the draft's block a decode
   // cycle verifies (RuntimeResourcesConfig::verifyRows).
   model::VerifyRows verifyRows = model::VerifyRows::Auto;
+  // --max-concurrent-requests REQUESTS: the lanes the runtime runs, 1 to
+  // ExecutionLimits::maximumBatchWidth (RuntimeResourcesConfig::lanes).
+  uint32_t lanes = model::ExecutionLimits::defaultLanes;
   // --activations selects automatic precision, BF16, or four-bit queries.
   ops::ActivationPrecision activations = ops::ActivationPrecision::Auto;
 };

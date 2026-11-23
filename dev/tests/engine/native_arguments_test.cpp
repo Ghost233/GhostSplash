@@ -214,12 +214,15 @@ void testServerCommandLines(const char *path) {
       }},
       {"fast_topk", [](NativeArguments &read) { read.optionalFeatures.fastTopK = true; }},
       {"features_off", [](NativeArguments &) {}},
+      {"recalibrate_ane", [](NativeArguments &read) { read.recalibrateAne = true; }},
       {"activations_bf16", [](NativeArguments &read) { read.activations = ops::ActivationPrecision::Bf16; }},
       {"verify_rows_all", [](NativeArguments &read) { read.verifyRows = model::VerifyRows::All; }},
       // The defaults the server leaves out are the engine's: each meaning
       // names the value, so a change of the engine's default fails it.
       {"verify_rows_auto", [](NativeArguments &read) { read.verifyRows = model::VerifyRows::Auto; }},
       {"activations_auto", [](NativeArguments &read) { read.activations = ops::ActivationPrecision::Auto; }},
+      {"max_concurrent_requests", [](NativeArguments &read) { read.lanes = 8; }},
+      {"max_concurrent_requests_default", [](NativeArguments &read) { read.lanes = 4; }},
       {"kv_format_default", [](NativeArguments &read) { read.kvFormat = kv::Format::Int8; }},
       {"state_format_default",
        [](NativeArguments &read) { read.stateFormat = ops::GdnStateFormat::Float32; }},
@@ -273,7 +276,7 @@ void testServerCommandLines(const char *path) {
            read.maxImagePatches == meant.maxImagePatches &&
            read.idleReleaseSeconds == meant.idleReleaseSeconds &&
            read.preventIdleSleep == meant.preventIdleSleep &&
-           read.neuralEngine == meant.neuralEngine && read.aneFfn.enabled == meant.aneFfn.enabled &&
+           read.neuralEngine == meant.neuralEngine && read.recalibrateAne == meant.recalibrateAne && read.aneFfn.enabled == meant.aneFfn.enabled &&
            bool(read.aneFfn.given) == bool(meant.aneFfn.given) &&
            (!read.aneFfn.given || (read.aneFfn.given->share == meant.aneFfn.given->share &&
                                  read.aneFfn.given->minimumRows == meant.aneFfn.given->minimumRows)) &&
@@ -292,7 +295,7 @@ void testServerCommandLines(const char *path) {
            read.sparseKvMemory == meant.sparseKvMemory && read.kvSpillAlways == meant.kvSpillAlways &&
            read.kvWindowTrim == meant.kvWindowTrim &&
            read.activations == meant.activations &&
-           read.verifyRows == meant.verifyRows;
+           read.verifyRows == meant.verifyRows && read.lanes == meant.lanes;
   };
   const auto golden = readGolden(path);
   require(golden.size() == changes.size(),
@@ -425,8 +428,12 @@ void testRefusals() {
   for (const char *value : {"256", "33000", "98305", "65536x", ""})
     refuses({"auto", "auto", "--compact-draft-capacity", value}, "--compact-draft-capacity");
   refuses({"auto", "auto", "--compact-draft-ranking"}, "--compact-draft-ranking requires a file");
+  refuses({"auto", "auto", "--ane-calibration", "on"}, "--ane-calibration requires again");
   for (const char *value : {"on", "off", "BF16", ""})
     refuses({"auto", "auto", "--activations", value}, "--activations requires auto, bf16 or q4h");
+  for (const char *requests : {"0", "9", "-1", "eight", ""})
+    refuses({"auto", "auto", "--max-concurrent-requests", requests},
+            "--max-concurrent-requests requires an integer in [1, 8]");
   for (const char *rows : {"budget", "every", "ALL", ""})
     refuses({"auto", "auto", "--verify-rows", rows}, "--verify-rows requires auto or all");
   // The server passes bytes, auto or off.

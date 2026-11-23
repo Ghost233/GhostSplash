@@ -43,7 +43,7 @@ int main() {
     splash::DeviceCapabilities device;
     device.appleGpuFamily = 10;
     device.gpuCoreCount = 20;
-    splash::ops::Linear linear(device, splash::ops::Int8Activations::Off);
+    splash::ops::Linear linear(device, splash::ops::Int8Activations::Off, splash::ops::StepKind::Prefill);
     for (const uint32_t lanes : {1u, 2u, 4u}) {
       const uint32_t draftRows = lanes * block, stepRows = lanes * verify;
       splash::ops::requireStepRows({lanes, stepRows, verify});

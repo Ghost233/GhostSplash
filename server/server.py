@@ -24,8 +24,6 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from urllib.parse import unquote
 
-from transformers import AutoTokenizer
-
 from install import assembly
 from install.models import ModelError
 
@@ -71,7 +69,7 @@ from .http_security import (
     socket_hosts,
     validate_headers,
 )
-from .images import MAX_IMAGE_BYTES
+from .images import MAX_ASPECT, MAX_IMAGE_BYTES
 from .latency import RequestLatency
 from .metrics import prometheus_metrics
 from .operation_tracking import OperationStore
@@ -650,12 +648,14 @@ class FrontendHandler(BaseHTTPRequestHandler):
     def _limits(self):
         """What a request may carry, which a client can check an attachment
         against before it sends: its bytes (--max-request-size); its images,
-        a PDF's pages counted among them; an image's bytes; a PDF's bytes,
-        which the request's PDFs share, and its pages."""
+        a PDF's pages counted among them; an image's bytes and its longer
+        side over its shorter; a PDF's bytes, which the request's PDFs share,
+        and its pages."""
         return {
             "request_bytes": self.server.max_request_bytes,
             "images": MAX_IMAGE_SPANS,
             "image_bytes": MAX_IMAGE_BYTES,
+            "image_aspect": MAX_ASPECT,
             "pdf_bytes": MAX_PDF_BYTES,
             "pdf_pages": MAX_PAGES,
         }
@@ -1409,6 +1409,13 @@ def parse_args(argv=None):
     return args
 
 
+def _sampling_defaults(family, args):
+    """What a request gets for each sampling field it leaves out: the
+    family's published sampling, with --sampling-default's values over it,
+    the last of a name winning."""
+    return {**asdict(family.sampling), **dict(args.sampling_default)}
+
+
 def _native_command(args, model_root, relaunch_context=None):
     """The engine's command line serving model_root, a relaunch's with
     `relaunch_context`, the context the first engine served. A relaunch is
@@ -1531,11 +1538,11 @@ class OptionError(Exception):
     """An option the served model's family cannot follow."""
 
 
-def _start_failed(args, stage, error, failure):
-    """End a start that failed, saying why in the log and, for the app, in
-    the launcher's serve record (serve_record)."""
+def _start_failed(args, stage, error):
+    """End a start that failed, saying why in the log; main says it for the
+    app in the launcher's serve record (serve_record) once the engine has
+    stopped."""
     print_status(startup_report.failure_line(stage, error, args), error=True)
-    serve_record.failed(args.serve_record, failure)
     raise SystemExit(1) from None
 
 
@@ -1547,6 +1554,10 @@ def main():
     backend = None
     # Why the backend stopped restarting the engine, once it has.
     stopped = None
+    # Why the start failed, which the record says once the engine has stopped
+    # (finally, below): the engine's warm-up, which records its steps from the
+    # reader thread, would otherwise record over it.
+    failure = None
 
     def stop_serving(reason):
         nonlocal stopped
@@ -1650,6 +1661,37 @@ def main():
         args.decision_type = decision_config.get("type") if decision_config else None
         if args.decision_type == "laya":
             tokenizer_options["fix_mistral_regex"] = False
+
+        def warming(event):
+            # As the warm-up begins and as each of its steps ends: it can take
+            # minutes on the first start after an update, so the console and
+            # the record, which the app shows, say how far it is. It runs on
+            # the reader thread, which must not block (on_warming):
+            # print_status only queues the line for the console's one writer,
+            # which drops it once 1024 lines wait (diagnostics.CONSOLE_LINES).
+            print_status(f"Warming up · {event.steps_done} of {event.steps} steps")
+            serve_record.warming(args.serve_record, event.steps_done, event.steps)
+
+        # The engine starts now and reads its weights while this process
+        # imports the tokenizer's library and loads the tokenizer and the
+        # chat template, which it needs none of: on a 32-core M5 Max, with
+        # the 27B and the 35B, they take 1.2-1.3 s of a 12.2 s start. A
+        # failure here closes the engine (finally, below); one of the
+        # engine's is raised by wait_ready.
+        stage = "native engine (weights, ANE, compact validation, warmup)"
+        runtime = engine_runtime.MultiplexedRuntime(
+            _native_command(args, model_root),
+            relaunch_command=lambda first: _native_command(
+                args, model_root, first.max_context_tokens
+            ),
+            pending_limit=args.queue_size,
+        )
+        runtime.on_warming = warming
+        runtime.start()
+        stage = "tokenizer"
+        # Imported here, while the engine loads: transformers takes 0.35-0.75 s.
+        from transformers import AutoTokenizer
+
         # A tokenizer the loader cannot read fails with whatever its parsers
         # raise, such as a KeyError for a tokenizer.json without added_tokens:
         # each is the model's.
@@ -1690,26 +1732,17 @@ def main():
             thinking_end = thinking_end_tokens(
                 tokenizer, chat_templates.select(None).thinking_end, family.chat_format
             )
-        stage = "native engine (weights, ANE, compact validation, warmup)"
-        runtime = engine_runtime.MultiplexedRuntime(
-            _native_command(args, model_root),
-            relaunch_command=lambda first: _native_command(
-                args, model_root, first.max_context_tokens
-            ),
-            pending_limit=args.queue_size,
+        # The grammars' table, built while the engine loads (0.82 s on a
+        # 32-core M5 Max): its vocabulary is the draft's, which the engine
+        # holds to its target's as it loads, and its stop tokens those
+        # check_capabilities holds to the Ready's.
+        grammar_table = (
+            ConstraintFactory.table(
+                tokenizer, family.chat_format, assembly.vocabulary(model_root)
+            )
+            if decision_config is None and (model_root / "draft/config.json").is_file()
+            else None
         )
-
-        def warming(event):
-            # As the warm-up begins and as each of its steps ends: it can take
-            # minutes on the first start after an update, so the console and
-            # the record, which the app shows, say how far it is. It runs on
-            # the reader thread, which must not block (on_warming):
-            # print_status only queues the line for the console's one writer,
-            # which drops it once 1024 lines wait (diagnostics.CONSOLE_LINES).
-            print_status(f"Warming up · {event.steps_done} of {event.steps} steps")
-            serve_record.warming(args.serve_record, event.steps_done, event.steps)
-
-        runtime.on_warming = warming
 
         def engine_recovering(recovering):
             # The record follows the engine once the server is ready, for
@@ -1730,14 +1763,21 @@ def main():
         # A server that serves nothing more stops as on SIGTERM and exits
         # ENGINE_STOPPED_STATUS below.
         backend.on_stopped = stop_serving
+        stage = "native engine (weights, ANE, compact validation, warmup)"
         if not runtime.wait_ready():
-            raise engine_runtime.EngineUnhealthy("native runtime did not become ready")
+            raise engine_runtime.EngineUnhealthy(
+                "native runtime failed after it became ready"
+            )
         # The engine is authoritative for what it serves: it refuses a
         # --max-context it cannot serve.
         served = runtime.capabilities
         stage = "frontend"
         if decision_config is None:
             check_capabilities(tokenizer, family.chat_format, served)
+            if grammar_table is None:
+                grammar_table = ConstraintFactory.table(
+                    tokenizer, family.chat_format, served.vocabulary_size
+                )
         app = Frontend(
             tokenizer,
             backend,
@@ -1746,13 +1786,13 @@ def main():
             # ends when its client disconnects.
             math.inf if args.request_timeout is None else args.request_timeout,
             constraint_factory=(
-                ConstraintFactory(tokenizer, served)
+                ConstraintFactory(grammar_table, served)
                 if decision_config is None
                 else None
             ),
             chat_templates=chat_templates,
             chat_format=family.chat_format,
-            sampling_defaults=asdict(family.sampling),
+            sampling_defaults=_sampling_defaults(family, args),
             max_image_pixels=args.max_image_pixels,
             thinking_codec=thinking_codec,
             response_store=dialects.responses.ResponseStore(),
@@ -1792,33 +1832,25 @@ def main():
         stage = "serving"
         server.serve_forever()
     except engine_runtime.EngineStartFailed as error:
-        _start_failed(
-            args, stage, error, serve_record.engine_failure(error.event, str(error))
-        )
+        failure = serve_record.engine_failure(error.event, str(error))
+        _start_failed(args, stage, error)
     except ListenError as error:
-        _start_failed(
-            args, stage, error, serve_record.failure(serve_record.PORT, str(error))
-        )
+        failure = serve_record.failure(serve_record.PORT, str(error))
+        _start_failed(args, stage, error)
     except OptionError as error:
-        _start_failed(
-            args,
-            stage,
-            error,
-            serve_record.failure(serve_record.CONFIGURATION, str(error)),
-        )
+        failure = serve_record.failure(serve_record.CONFIGURATION, str(error))
+        _start_failed(args, stage, error)
     except (
         ModelError,
         ChatTemplateError,
         ThinkingEndError,
         TokenizerContractError,
     ) as error:
-        _start_failed(
-            args, stage, error, serve_record.failure(serve_record.MODEL, str(error))
-        )
+        failure = serve_record.failure(serve_record.MODEL, str(error))
+        _start_failed(args, stage, error)
     except (engine_runtime.EngineRuntimeError, ThinkingKeyError, OSError) as error:
-        _start_failed(
-            args, stage, error, serve_record.failure(serve_record.INTERNAL, str(error))
-        )
+        failure = serve_record.failure(serve_record.INTERNAL, str(error))
+        _start_failed(args, stage, error)
     except serve_record.NotRecorded as error:
         # The record that cannot say ready cannot say why either: the app
         # takes the exit for the failure, which the log words.
@@ -1829,11 +1861,8 @@ def main():
         # failure, so that the app reports it instead of a crash, and the
         # traceback reaches the log.
         print_status(startup_report.failure_line(stage, error, args), error=True)
-        serve_record.failed(
-            args.serve_record,
-            serve_record.failure(
-                serve_record.INTERNAL, f"{type(error).__name__}: {error}"
-            ),
+        failure = serve_record.failure(
+            serve_record.INTERNAL, f"{type(error).__name__}: {error}"
         )
         raise
     except KeyboardInterrupt:
@@ -1858,10 +1887,15 @@ def main():
             if backend is not None:
                 print_status("Stopping · releasing engine resources")
                 backend.close()
+            elif runtime is not None:
+                # A start that failed while the engine loaded stops it.
+                runtime.close()
         finally:
             signal.signal(signal.SIGINT, signal.SIG_IGN)
             if server is not None:
                 server.server_close()
+            if failure is not None:
+                serve_record.failed(args.serve_record, failure)
     if stopped is not None:
         serve_record.failed(
             args.serve_record, serve_record.failure(serve_record.STOPPED, stopped)

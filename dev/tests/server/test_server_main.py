@@ -14,9 +14,13 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
+import transformers
+
+from dev.tests import native_peer
 from dev.tests.installer_fixtures import DENSE, MODEL, family_config
 from dev.tests.server_fixtures import (
     NO_THINKING_END,
+    FakeFactory,
     FakeRuntime,
     console_written,
     engine_ready,
@@ -56,7 +60,9 @@ class ServerMainTests(unittest.TestCase):
                 ),
                 mock.patch.object(api, "load_thinking_key", return_value=None),
                 mock.patch.object(
-                    api.AutoTokenizer, "from_pretrained", return_value=tokenizer
+                    transformers.AutoTokenizer,
+                    "from_pretrained",
+                    return_value=tokenizer,
                 ) as load,
                 mock.patch.object(api, "validate_tokenizer"),
                 mock.patch.object(api, "thinking_end_tokens", return_value=(1,)),
@@ -128,7 +134,7 @@ class ServerMainTests(unittest.TestCase):
             unprepared_hold(),
             mock.patch.object(api, "load_thinking_key", return_value=None),
             mock.patch.object(
-                api.AutoTokenizer, "from_pretrained", return_value=tokenizer
+                transformers.AutoTokenizer, "from_pretrained", return_value=tokenizer
             ),
             mock.patch.object(api, "validate_tokenizer"),
             mock.patch.object(api, "check_capabilities"),
@@ -200,7 +206,9 @@ class ServerMainTests(unittest.TestCase):
                     unprepared_hold(),
                     mock.patch.object(api, "load_thinking_key", return_value=None),
                     mock.patch.object(
-                        api.AutoTokenizer, "from_pretrained", return_value=object()
+                        transformers.AutoTokenizer,
+                        "from_pretrained",
+                        return_value=object(),
                     ),
                     mock.patch.object(api, "validate_tokenizer"),
                     mock.patch.object(api, "check_capabilities"),
@@ -251,7 +259,9 @@ class ServerMainTests(unittest.TestCase):
             unprepared_hold(family),
             mock.patch.object(api, "load_thinking_key", return_value=None),
             mock.patch.object(
-                api.AutoTokenizer, "from_pretrained", return_value=tokenizer or object()
+                transformers.AutoTokenizer,
+                "from_pretrained",
+                return_value=tokenizer or object(),
             ),
             mock.patch.object(api, "validate_tokenizer"),
             mock.patch.object(api, "ChatTemplates", **NO_THINKING_END),
@@ -337,7 +347,7 @@ class ServerMainTests(unittest.TestCase):
         for fault, ends, written in (
             (
                 mock.patch.object(
-                    api.AutoTokenizer,
+                    transformers.AutoTokenizer,
                     "from_pretrained",
                     side_effect=KeyError("added_tokens"),
                 ),
@@ -526,7 +536,7 @@ class ServerMainTests(unittest.TestCase):
             status = stack.enter_context(mock.patch.object(api, "print_status"))
             with self.assertRaises(SystemExit):
                 api.main()
-            api.AutoTokenizer.from_pretrained.assert_not_called()
+            transformers.AutoTokenizer.from_pretrained.assert_not_called()
         message = (
             "--reasoning-effort cannot set how test-model reasons: a Flint model "
             "decides each turn whether to reason, whatever effort its prompt names"
@@ -634,7 +644,7 @@ class ServerMainTests(unittest.TestCase):
             ),
             unprepared_hold(),
             mock.patch.object(api, "load_thinking_key", return_value=None),
-            mock.patch.object(api.AutoTokenizer, "from_pretrained"),
+            mock.patch.object(transformers.AutoTokenizer, "from_pretrained"),
             mock.patch.object(api, "validate_tokenizer"),
             mock.patch.object(api, "ChatTemplates", **NO_THINKING_END),
             mock.patch.object(
@@ -693,7 +703,7 @@ class ServerMainTests(unittest.TestCase):
             ),
             unprepared_hold(),
             mock.patch.object(api, "load_thinking_key", return_value=None),
-            mock.patch.object(api.AutoTokenizer, "from_pretrained"),
+            mock.patch.object(transformers.AutoTokenizer, "from_pretrained"),
             mock.patch.object(api, "validate_tokenizer"),
             mock.patch.object(api, "ChatTemplates", **NO_THINKING_END),
             mock.patch.object(
@@ -797,7 +807,7 @@ class ServerMainTests(unittest.TestCase):
         for fault, ends in (
             (
                 mock.patch.object(
-                    api.AutoTokenizer,
+                    transformers.AutoTokenizer,
                     "from_pretrained",
                     side_effect=KeyError("added_tokens"),
                 ),
@@ -893,7 +903,9 @@ class ServerMainTests(unittest.TestCase):
                     unprepared_hold(),
                     mock.patch.object(api, "load_thinking_key", return_value=None),
                     mock.patch.object(
-                        api.AutoTokenizer, "from_pretrained", return_value=object()
+                        transformers.AutoTokenizer,
+                        "from_pretrained",
+                        return_value=object(),
                     ),
                     mock.patch.object(api, "validate_tokenizer"),
                     mock.patch.object(api, "check_capabilities"),
@@ -931,7 +943,7 @@ class ServerMainTests(unittest.TestCase):
             unprepared_hold(),
             mock.patch.object(api, "load_thinking_key", return_value=None),
             mock.patch.object(
-                api.AutoTokenizer, "from_pretrained", return_value=object()
+                transformers.AutoTokenizer, "from_pretrained", return_value=object()
             ),
             mock.patch.object(api, "validate_tokenizer"),
             mock.patch.object(api, "check_capabilities"),
@@ -940,6 +952,7 @@ class ServerMainTests(unittest.TestCase):
                 api.engine_runtime, "MultiplexedRuntime", return_value=runtime
             ),
             mock.patch.object(api, "NativeBackend", return_value=backend),
+            mock.patch.object(api, "ConstraintFactory"),
             mock.patch.object(api, "FrontendServer", return_value=server),
             mock.patch.object(api.signal, "signal"),
             mock.patch("sys.stderr", new_callable=io.StringIO) as stderr,
@@ -954,33 +967,106 @@ class ServerMainTests(unittest.TestCase):
         self.assertIn("Error · late", stderr.getvalue())
         self.assertIn("Startup state = error; stage=native engine", stderr.getvalue())
 
-    def test_main_rejects_an_unservable_chat_template_before_starting_native(self):
+    def test_main_stops_the_engine_it_started_for_an_unservable_chat_template(self):
+        """The engine starts before the tokenizer loads, so that it reads its
+        weights meanwhile; a tokenizer whose template the server cannot serve
+        stops it and reports the template's error, in the record once the
+        engine has stopped, whose warm-up would otherwise record over it."""
         server = mock.Mock()
+        order = []
+        runtime = mock.Mock()
+        runtime.start.side_effect = lambda: order.append("engine start")
+        runtime.close.side_effect = lambda: order.append("engine close")
+
+        def tokenizer(*_, **__):
+            order.append("tokenizer")
+            return SimpleNamespace(chat_template=None)
+
         with (
             mock.patch.object(api, "parse_args", return_value=main_args()),
             unprepared_hold(),
             mock.patch.object(api, "load_thinking_key", return_value=None),
             mock.patch.object(
-                api.AutoTokenizer,
-                "from_pretrained",
-                return_value=SimpleNamespace(chat_template=None),
+                transformers.AutoTokenizer, "from_pretrained", side_effect=tokenizer
             ),
             mock.patch.object(api, "validate_tokenizer"),
             mock.patch.object(api, "check_capabilities"),
-            mock.patch.object(api.engine_runtime, "MultiplexedRuntime") as runtime,
+            mock.patch.object(
+                api.engine_runtime, "MultiplexedRuntime", return_value=runtime
+            ),
             mock.patch.object(api, "FrontendServer", return_value=server),
+            mock.patch.object(
+                api.serve_record,
+                "failed",
+                side_effect=lambda *_: order.append("failure recorded"),
+            ),
             mock.patch.object(api.signal, "signal"),
             mock.patch("sys.stderr", new_callable=io.StringIO) as stderr,
             self.assertRaisesRegex(SystemExit, "1"),
         ):
             api.main()
-        runtime.assert_not_called()
+        self.assertEqual(
+            order, ["engine start", "tokenizer", "engine close", "failure recorded"]
+        )
+        runtime.wait_ready.assert_not_called()
         server.server_activate.assert_not_called()
         server.server_close.assert_called_once_with()
         console_written()
         self.assertIn(
             "Error · the tokenizer defines no chat template", stderr.getvalue()
         )
+
+    def test_an_engine_that_fails_while_the_tokenizer_loads_reports_its_error(self):
+        """The engine started first fails while the server loads its
+        tokenizer: the start reports the engine's error once, from the one
+        engine it started, and serves nothing."""
+        message = "--max-context 1000000 exceeds what this Mac's memory allows"
+        failed = native_wire.StartFailedEvent(
+            native_wire.StartFailureKind.CONTEXT_BUDGET,
+            native_wire.ShortfallBound.DEVICE_MEMORY,
+            0,
+            0,
+            790_521,
+            message.encode(),
+        )
+        factory = FakeFactory(initial_output=native_peer.serialize_event(failed))
+        runtimes = []
+        multiplexed = api.engine_runtime.MultiplexedRuntime
+
+        def runtime(*_, **__):
+            runtimes.append(multiplexed(process_factory=factory))
+            return runtimes[-1]
+
+        def tokenizer(*_, **__):
+            # The engine's failure has ended its start before the server
+            # waits for it.
+            self.assertTrue(runtimes[0]._startup_attempt.event.wait(5))
+            return object()
+
+        server = mock.Mock()
+        with (
+            mock.patch.object(api, "parse_args", return_value=main_args()),
+            unprepared_hold(),
+            mock.patch.object(api, "load_thinking_key", return_value=None),
+            mock.patch.object(
+                transformers.AutoTokenizer, "from_pretrained", side_effect=tokenizer
+            ),
+            mock.patch.object(api, "validate_tokenizer"),
+            mock.patch.object(api, "ChatTemplates", **NO_THINKING_END),
+            mock.patch.object(
+                api.engine_runtime, "MultiplexedRuntime", side_effect=runtime
+            ),
+            mock.patch.object(api, "ConstraintFactory"),
+            mock.patch.object(api, "FrontendServer", return_value=server),
+            mock.patch.object(api.signal, "signal"),
+            mock.patch("sys.stderr", new_callable=io.StringIO) as stderr,
+            self.assertRaisesRegex(SystemExit, "1"),
+        ):
+            api.main()
+        self.assertEqual(len(factory.processes), 1)
+        server.server_activate.assert_not_called()
+        console_written()
+        self.assertEqual(stderr.getvalue().count(f"Error · {message}"), 1)
 
     def test_main_rejects_port_conflict_before_loading_or_starting_native(self):
         args = main_args(port=8000)
@@ -989,7 +1075,9 @@ class ServerMainTests(unittest.TestCase):
         with (
             mock.patch.object(api, "parse_args", return_value=args),
             mock.patch.object(api, "FrontendServer", return_value=server),
-            mock.patch.object(api.AutoTokenizer, "from_pretrained") as tokenizer,
+            mock.patch.object(
+                transformers.AutoTokenizer, "from_pretrained"
+            ) as tokenizer,
             mock.patch.object(api.engine_runtime, "MultiplexedRuntime") as runtime,
             mock.patch.object(api.signal, "signal"),
             mock.patch("sys.stderr", new_callable=io.StringIO) as stderr,
@@ -1008,6 +1096,8 @@ class ServerMainTests(unittest.TestCase):
         served = models / ".resolved/assembly"
         served.mkdir(parents=True)
         (served / "model.json").write_text("{}")
+        (served / "draft").mkdir()
+        (served / "draft/config.json").write_text('{"vocab_size": 248320}')
         link = models / "owner/model"
         link.parent.mkdir()
         link.symlink_to(served, target_is_directory=True)
@@ -1026,7 +1116,7 @@ class ServerMainTests(unittest.TestCase):
             ),
             mock.patch.object(api, "load_thinking_key", return_value=None),
             mock.patch.object(
-                api.AutoTokenizer, "from_pretrained", return_value=object()
+                transformers.AutoTokenizer, "from_pretrained", return_value=object()
             ) as tokenizer,
             # The record names the family the model was installed as, whose
             # sampling requests get unless they name their own.
@@ -1122,7 +1212,9 @@ class ServerMainTests(unittest.TestCase):
             ),
             mock.patch.object(api, "load_thinking_key", return_value=None),
             mock.patch.object(api, "FrontendServer", return_value=server),
-            mock.patch.object(api.AutoTokenizer, "from_pretrained") as tokenizer,
+            mock.patch.object(
+                transformers.AutoTokenizer, "from_pretrained"
+            ) as tokenizer,
             mock.patch.object(api.engine_runtime, "MultiplexedRuntime") as runtime,
             mock.patch.object(api.signal, "signal"),
             mock.patch("sys.stdout", new_callable=io.StringIO),
@@ -1161,7 +1253,7 @@ class CustomTemplateStartupTests(unittest.TestCase):
             unprepared_hold(),
             mock.patch.object(api, "load_thinking_key", return_value=None),
             mock.patch.object(
-                api.AutoTokenizer, "from_pretrained", return_value=object()
+                transformers.AutoTokenizer, "from_pretrained", return_value=object()
             ) as tokenizer,
             mock.patch.object(api, "validate_tokenizer"),
             mock.patch.object(api, "check_capabilities"),

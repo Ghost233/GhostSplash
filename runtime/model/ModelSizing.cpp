@@ -115,8 +115,9 @@ StreamableWeights streamableWeights(const std::filesystem::path &root, const Mod
         }
         if constexpr (std::remove_cvref_t<decltype(layout)>::loadsSafetensors) {
           const SafetensorsCheckpoint checkpoint(directory);
+          const auto norms = safetensors::normStorage(checkpoint, layout);
           return targetWeights(
-              layout, [&](gguf::PlanOptions options) { return safetensors::planImages(checkpoint, layout, options); },
+              layout, [&](gguf::PlanOptions options) { return safetensors::planImages(checkpoint, layout, norms, options); },
               streams);
         } else {
           throw std::invalid_argument(std::string(layout.family) + " loads from a GGUF only");

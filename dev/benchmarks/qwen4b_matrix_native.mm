@@ -118,7 +118,9 @@ public:
     } else prefill += cycle / 1000;
     drafted += proposals; accepted += accepts;
   }
-  void started(uint64_t id, uint32_t matched, uint32_t) override { requests.at(id - 1).cached = matched; }
+  void started(uint64_t id, const StartFound &found, uint32_t) override {
+    requests.at(id - 1).cached = found.matchedPromptTokens;
+  }
   void promptProgress(uint64_t id, uint32_t processed) override {
     if (processed == promptTokens) {
       requests.at(id - 1).prefillEnd = Clock::now();

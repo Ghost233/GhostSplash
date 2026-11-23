@@ -307,7 +307,7 @@ uint32_t DFlashDraft::decodeStorageLanes(uint32_t lanes) const {
   include(weights_.selectorProjection);
   for (const ops::Projection &p : contextKvProjections_) include(p);
   // Its view of the head's rows, on the target's plans as the head (addDecode).
-  storageRows = std::max(storageRows, operators_.linear().storageRows(rows, subsetHead_.shape()));
+  storageRows = std::max(storageRows, operators_.decodeLinear().storageRows(rows, subsetHead_.shape()));
   return storageRows / ExecutionLimits::draftQueryRows;
 }
 
@@ -429,10 +429,11 @@ void DFlashDraft::addDecode(metal::CommandGraph &graph, DFlashDecodeBuffers buff
 
   // The final norm feeds the shared vocabulary head and then the selector;
   // the selector reuses whatever table the head leaves when the layouts match.
-  // The head is the target's weights, so it runs on the target's plans, as
-  // its scratch is sized (DecodeArena::linearScratchSize): only the draft's
-  // own projections keep bf16 activations.
-  const ops::Linear &target = operators_.linear();
+  // The head is the target's weights, so it runs on the target's plans of a
+  // decode step, as its storage and scratch are sized (draftStepLanes,
+  // DecodeArena::linearScratchSize): only the draft's own projections keep
+  // bf16 activations.
+  const ops::Linear &target = operators_.decodeLinear();
   const ops::Projection &vocabularyProjection = step.compactHead ? *step.compactHead : head(step.vocabulary);
   const ops::LinearPlan headPlan = target.plan(vocabularyProjection, rows);
   const ops::PreparedInput finalHidden = ops::Normalization::addRms(
@@ -467,9 +468,10 @@ void DFlashDraft::addContextCommit(
   }
   ops::requireStepRows(step);
   const DFlashDraftLayout &layout = weights_.layout;
-  // The context projections run over the step's rows.
+  // The context projections run over the step's rows, on the draft's plans
+  // of a decode step.
   const uint32_t rows = step.rows;
-  const ops::Linear &linear = operators_.draftLinear();
+  const ops::Linear &linear = operators_.draftDecodeLinear();
   const ops::LinearScratch &scratch = buffers.linearScratch;
   linear.add(graph, {.input = buffers.capturedTargetHidden, .output = buffers.projected, .scratch = scratch},
              weights_.contextProjection, linear.plan(weights_.contextProjection, rows));

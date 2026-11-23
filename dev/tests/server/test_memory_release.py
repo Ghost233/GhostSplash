@@ -226,7 +226,9 @@ class RealModelMemoryReleaseTests(HarnessTestCase):
             "qwen3_5_moe_text",
         ):
             tokenizer_options["fix_mistral_regex"] = False
-        tokenizer = api.AutoTokenizer.from_pretrained(
+        from transformers import AutoTokenizer
+
+        tokenizer = AutoTokenizer.from_pretrained(
             root / "tokenizer",
             local_files_only=True,
             trust_remote_code=False,

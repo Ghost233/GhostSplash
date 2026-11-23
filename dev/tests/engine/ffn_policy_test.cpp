@@ -17,7 +17,7 @@ int main(int argc, char **argv) {
       "ANE down view lost logical K, physical stride or FFN policy");
   DeviceCapabilities device;
   device.appleGpuFamily = 10; device.gpuCoreCount = 20;
-  ops::Linear linear(device, ops::Int8Activations::Off);
+  ops::Linear linear(device, ops::Int8Activations::Off, ops::StepKind::Prefill);
   const auto small = linear.plan(down, 8, ops::LinearEpilogue::Residual);
   const auto decode = linear.plan(down, SPLASH_TARGET_VERIFY_ROWS, ops::LinearEpilogue::Residual);
   test::require(small.workload().rows == 8 && decode.workload().rows == SPLASH_TARGET_VERIFY_ROWS,
