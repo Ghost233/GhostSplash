@@ -84,6 +84,11 @@ TargetWeights readTarget(metal::MetalBackend &backend, const FlintLayout &layout
   return loadFlintWeights(backend, layout, files);
 }
 
+TargetWeights readTarget(metal::MetalBackend &backend, const Inkling2LoopLayout &layout,
+                         const QwenTargetFiles &files) {
+  return loadInkling2LoopWeights(backend, layout, files);
+}
+
 } // namespace
 
 SparseRowStoreOptions streamedTableRows(const Qwen3_8Layout &) { return {}; }
@@ -122,14 +127,14 @@ TargetWeights loadTarget(metal::MetalBackend &backend, WeightImages &images, con
         switch (descriptor.targetSource) {
         case TargetSource::Safetensors: {
           if constexpr (std::remove_cvref_t<decltype(layout)>::loadsSafetensors) {
-            SafetensorsTargetLoader loader(backend, images, directory, layout, table, experts);
+            SafetensorsTargetLoader loader(backend, images, directory, safetensorsTargetPlan(layout), table, experts);
             return readTarget(backend, layout, std::ref(loader));
           } else {
             throw std::invalid_argument(std::string(layout.family) + " loads from a GGUF only");
           }
         }
         case TargetSource::Gguf: {
-          GgufTargetLoader loader(backend, images, findTargetGgufs(directory), layout.ggufArchitecture, layout, table,
+          GgufTargetLoader loader(backend, images, findTargetGgufs(directory), ggufTargetPlan(layout), table,
                                   experts);
           return readTarget(backend, layout, std::ref(loader));
         }

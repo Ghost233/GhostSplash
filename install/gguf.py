@@ -176,16 +176,30 @@ FLINT_PATTERNS = (
     r"(?i:'s|'t|'re|'ve|'m|'ll|'d)?"
     r"| ?[\p{P}\p{S}]+[\r\n]*|\s*[\r\n]+|\s+(?!\S)|\s+",
 )
+# The inkling2 profile, as Inkling 2's own tokenizer.json splits text before
+# its byte-level BPE, without a normalizer: o200k's pattern alone, digits in
+# runs of up to three.
+INKLING2_PATTERN = (
+    r"[^\r\n\p{L}\p{N}]?[\p{Lu}\p{Lt}\p{Lm}\p{Lo}\p{M}]*[\p{Ll}\p{Lm}\p{Lo}\p{M}]+"
+    r"(?i:'s|'t|'re|'ve|'m|'ll|'d)?"
+    r"|[^\r\n\p{L}\p{N}]?[\p{Lu}\p{Lt}\p{Lm}\p{Lo}\p{M}]+[\p{Ll}\p{Lm}\p{Lo}\p{M}]*"
+    r"(?i:'s|'t|'re|'ve|'m|'ll|'d)?"
+    r"|\p{N}{1,3}| ?[^\s\p{L}\p{N}]+[\r\n/]*|\s*[\r\n]+|\s+(?!\S)|\s+"
+)
 # Each GGUF tokenizer profile (tokenizer.ggml.pre) Splash derives a tokenizer
-# for: the patterns that split text, each isolating its matches, in order,
-# and whether text is NFC-normalized before them.
+# for: the patterns that split text, each isolating its matches, in order;
+# whether text is NFC-normalized before them; and whether its BPE takes a
+# piece its vocabulary holds whole as that token before any merge
+# (ignore_merges), as o200k's does and Inkling 2's tokenizer.json states.
 TOKENIZER_PROFILES = {
     "qwen2": (
         (QWEN35_PATTERN.replace(r"[\p{L}\p{M}]", r"\p{L}").replace(r"\p{M}", ""),),
         False,
+        False,
     ),
-    "qwen35": ((QWEN35_PATTERN,), True),
-    "flint": (FLINT_PATTERNS, False),
+    "qwen35": ((QWEN35_PATTERN,), True, False),
+    "flint": (FLINT_PATTERNS, False, False),
+    "inkling2": ((INKLING2_PATTERN,), False, True),
 }
 # The GGUF token types (llama_token_type) a byte-level BPE vocabulary uses:
 # control tokens are special added tokens, user-defined ones added tokens
@@ -224,6 +238,7 @@ def tokenizer_files(metadata):
             "unsupported GGUF tokenizer profile; expected gpt2/"
             + " or gpt2/".join((*TOKENIZER_PROFILES, "modern-bert", "mmbert"))
         )
+    patterns, nfc, ignore_merges = TOKENIZER_PROFILES.get(profile, ((), True, False))
     tokens = metadata.require("tokenizer.ggml.tokens", list)
     types = metadata.require("tokenizer.ggml.token_type", list)
     merges = metadata.require("tokenizer.ggml.merges", list)
@@ -265,6 +280,7 @@ def tokenizer_files(metadata):
             token_models.BPE(
                 {t: i for i, t in enumerate(tokens)},
                 pairs,
+                ignore_merges=ignore_merges,
                 **(
                     {"unk_token": "<unk>", "byte_fallback": True, "fuse_unk": True}
                     if profile == "mmbert"
@@ -283,7 +299,6 @@ def tokenizer_files(metadata):
             [decoders.Replace("▁", " "), decoders.ByteFallback(), decoders.Fuse()]
         )
     else:
-        patterns, nfc = TOKENIZER_PROFILES.get(profile, ((), True))
         if profile == "qwen2":
             nfc = metadata.values.get("tokenizer.ggml.normalizer.nfc", nfc)
         if nfc:
@@ -532,8 +547,9 @@ def decision_config(metadata):
 
 def model_config(metadata, vision=None):
     """The configuration of the target metadata describes, in the keys and
-    the shape of its family's own config.json: Qwen's text model under
-    text_config, with its vision tower's beside it, or Flint's flat."""
+    the shape of its family's own config.json: Qwen's and Inkling 2's text
+    model under text_config, Qwen's with its vision tower's beside it, or
+    Flint's flat."""
     arch = text_architecture(metadata)
     if arch == "modern-bert":
         hidden = metadata.positive(arch + ".embedding_length")
@@ -566,7 +582,7 @@ def model_config(metadata, vision=None):
         # The routed experts, which a pruned release keeps fewer of than its
         # family; the engine plans, sizes and loads them by this count.
         fields["num_experts"] = "expert_count"
-    text = {name: metadata.positive(arch + "." + key) for name, key in fields.items()}
+    text = {name: layer_size(metadata, arch, key) for name, key in fields.items()}
     text.update(
         num_hidden_layers=loaded_layers(metadata, arch),
         model_type=architecture.model_type,
@@ -649,6 +665,38 @@ def layer_pattern(metadata, arch, name):
     return values
 
 
+def layer_size(metadata, arch, name, layers=None):
+    """The positive size at the header's `name`, which llama.cpp states once,
+    or as one value per loaded layer where an architecture's layers may
+    differ (Inkling 2's head counts): the one value the layers of `layers`,
+    every loaded layer by default, share."""
+    key = f"{arch}.{name}"
+    values = metadata.values.get(key)
+    if type(values) is not list:
+        return metadata.positive(key)
+    count = loaded_layers(metadata, arch)
+    shared = set()
+    if len(values) == count:
+        chosen = range(count) if layers is None else layers
+        shared = {values[layer] for layer in chosen}
+    if len(shared) != 1 or type(size := shared.pop()) is not int or size <= 0:
+        raise ModelError("invalid GGUF metadata: " + key)
+    return size
+
+
+def real(metadata, key):
+    """The header's float32 at key, as the shortest decimal that is the same
+    float32: the value a release's config.json states, which its converter
+    stored (1e-06, not 9.999999974752427e-07). A value no float32 holds, of
+    a float64 key, as it is."""
+    value = metadata.require(key, float)
+    for digits in range(1, 10):
+        shortest = float(f"{value:.{digits}g}")
+        if struct.unpack("<f", struct.pack("<f", shortest))[0] == value:
+            return shortest
+    return value
+
+
 # The router functions of llama_expert_gating_func_type, by its value, as a
 # configuration's router_score_function names them.
 EXPERT_GATING_FUNCTIONS = {1: "softmax", 2: "sigmoid"}
@@ -726,6 +774,107 @@ def flint_text_config(metadata, arch):
             layer for layer, rotates in enumerate(rotated) if not rotates
         ],
         "eos_token_id": stops,
+    }
+
+
+# The loop's keys in each of Inkling 2's GGUF layouts: its first layer, the
+# layer past its last and its passes. llama.cpp's converter writes
+# inkling2_loop; Unsloth's own layout (inkling2, the root files of
+# unsloth/Inkling-2-Mini-GGUF) holds the same tensors of its weight layers
+# but states its layer counts and arrays per layer application, the loop's
+# layers once a pass, and no loop.varying (its passes are every token's).
+INKLING2_LOOP_KEYS = {
+    "inkling2_loop": ("loop.start", "loop.end", "loop.count"),
+    "inkling2": ("loop.core_start", "loop.core_end", "num_loops"),
+}
+
+
+def inkling2_text_config(metadata, arch):
+    """What Inkling 2's text_config states beyond the sizes every
+    architecture's does, by its release's keys, from its header of either
+    layout (INKLING2_LOOP_KEYS): its weight layers (num_hidden_layers, the
+    applications less the loop's later passes in Unsloth's layout), its
+    window (model_max_length), its vocabulary padded to the token table's
+    rows (vocab_size) and its tokens (unpadded_vocab_size, the tokenizer's),
+    the relative bias's width and reach, the log scaling of its full layers'
+    queries, its RMS epsilon, its query, key and bias clips, the layers that
+    slide (local_layer_ids, from attention.sliding_window_pattern, of each
+    weight layer's first application) and their window and heads, its short
+    convolutions' taps, its block mixes' layers, the logits' and its
+    experts' softcaps, the experts each token takes, their width and how
+    their weights scale, its loop (loop_config), and the token that ends a
+    turn, which its release states beside text_config. The engine's model
+    check holds each to the family's."""
+
+    def key(name):
+        return f"{arch}.{name}"
+
+    tokens = len(metadata.require("tokenizer.ggml.tokens", list))
+    unpadded = metadata.positive(key("vocab_size_unpadded"))
+    if unpadded != tokens:
+        raise ModelError("invalid GGUF metadata: " + key("vocab_size_unpadded"))
+    padded = metadata.positive(key("vocab_size"))
+    if padded < unpadded:
+        raise ModelError("invalid GGUF metadata: " + key("vocab_size"))
+    # Layers [core_start, core_end) run num_passes times.
+    start_key, end_key, passes_key = INKLING2_LOOP_KEYS[arch]
+    start = metadata.require(key(start_key), int)
+    end = metadata.positive(key(end_key))
+    passes = metadata.positive(key(passes_key))
+    applications = loaded_layers(metadata, arch)
+    # The applications past the loop's first pass, which Unsloth's layout counts.
+    repeated = (passes - 1) * (end - start) if arch == "inkling2" else 0
+    layers = applications - repeated
+    if not 0 <= start < end <= layers:
+        raise ModelError(f"invalid GGUF metadata: {key(start_key)}, {key(end_key)}")
+
+    def application(layer):
+        """A weight layer's first application in the header's arrays."""
+        return layer + repeated if layer >= end else layer
+
+    pattern = layer_pattern(metadata, arch, "attention.sliding_window_pattern")
+    sliding = [layer for layer in range(layers) if pattern[application(layer)]]
+    sliding_applications = [application(layer) for layer in sliding]
+    return {
+        "num_hidden_layers": layers,
+        "model_max_length": metadata.positive(key("context_length")),
+        "vocab_size": padded,
+        "unpadded_vocab_size": unpadded,
+        "d_rel": metadata.positive(key("attention.relative_length")),
+        "rel_extent": metadata.positive(key("attention.relative_extent")),
+        "log_scaling_n_floor": metadata.positive(key("attention.log_scale_floor")),
+        "log_scaling_alpha": real(metadata, key("attention.log_scale_alpha")),
+        "rms_norm_eps": real(metadata, key("attention.layer_norm_rms_epsilon")),
+        "qk_l2_clip_threshold": real(metadata, key("attention.qk_clip")),
+        "rel_l2_clip_threshold": real(metadata, key("attention.relative_clip")),
+        "local_layer_ids": sliding,
+        "sliding_window_size": metadata.positive(key("attention.sliding_window")),
+        "swa_head_dim": metadata.positive(key("attention.key_length_swa")),
+        "swa_num_attention_heads": layer_size(
+            metadata, arch, "attention.head_count", sliding_applications
+        ),
+        "swa_num_key_value_heads": layer_size(
+            metadata, arch, "attention.head_count_kv", sliding_applications
+        ),
+        "sconv_kernel_size": metadata.positive(key("shortconv.l_cache")),
+        "n_layers_per_attn_res_block": metadata.positive(key("attn_res.block_size")),
+        "final_logit_softcapping": real(metadata, key("final_logit_softcapping")),
+        "n_routed_experts": metadata.positive(key("expert_count")),
+        "num_experts_per_tok": metadata.positive(key("expert_used_count")),
+        # Every FFN is a MoE: the release's intermediate_size is an expert's.
+        "intermediate_size": metadata.positive(key("expert_feed_forward_length")),
+        "mlp_gate_softcap": real(metadata, key("activation.situ_beta")),
+        "mlp_up_softcap": real(metadata, key("activation.situ_linear_beta")),
+        "route_scale": real(metadata, key("expert_weights_scale")),
+        "loop_config": {
+            "core_start": start,
+            "core_end": end,
+            "num_passes": passes,
+            "gate_rank": metadata.positive(key("loop.gate_rank")),
+            "is_varloop": arch != "inkling2"
+            and metadata.require(key("loop.varying"), bool),
+        },
+        "eos_token_id": metadata.require("tokenizer.ggml.eos_token_id", int),
     }
 
 
@@ -1021,7 +1170,7 @@ class Architecture:
     # given the metadata and the architecture's name; None for nothing more.
     text_config: Callable | None = None
     # Whether its configuration is flat, the text model's at its top, as
-    # Flint's is; otherwise under text_config, as Qwen's is.
+    # Flint's is; otherwise under text_config, as Qwen's and Inkling 2's are.
     flat: bool = False
 
 
@@ -1053,6 +1202,13 @@ ARCHITECTURES = {
         leading_dense=True,
         text_config=flint_text_config,
         flat=True,
+    ),
+    # Both Inkling layouts validate their tensor tables in the native planner.
+    "inkling2_loop": Architecture(
+        "inkling2_loop_text", {}, {}, moe=True, text_config=inkling2_text_config
+    ),
+    "inkling2": Architecture(
+        "inkling2_loop_text", {}, {}, moe=True, text_config=inkling2_text_config
     ),
 }
 

@@ -51,6 +51,8 @@ model::DFlashDraftLayout draftOf(const Family &family) {
       return test::flashNextDraft();
     if (family.family == model::FlintLayout{}.family)
       return test::flintDraft();
+    if (family.family == model::Inkling2LoopLayout{}.family)
+      return test::inkling2Draft();
     throw std::logic_error(std::string(family.family) + " has no draft to take its values with");
   }
 }

@@ -2,9 +2,10 @@
 
 #include "model/DraftCheckpoint.hpp"
 #include "model/ExpertStore.hpp"
+#include "model/GgufPreparation.hpp"
 #include "model/GgufTarget.hpp"
 #include "model/ModelFactory.hpp"
-#include "model/SafetensorsImage.hpp"
+#include "model/SafetensorsTarget.hpp"
 #include "model/SparseRowStore.hpp"
 #include "model/VisionLoader.hpp"
 
@@ -34,9 +35,11 @@ uint64_t loadedBytes(std::span<const gguf::Image> images) {
 // What a target of `layout` whose images `plan` plans for what streams
 // takes, while their sources are open: what loads while every part `streams`
 // lets stream does, and what each such part adds where it loads instead,
-// the routed experts' slot table with them.
+// the routed experts' slot table with them. Its images begin with
+// `layerImages` layer images, the first MoE layer's `firstMoeLayer`.
 template <class Layout, class Plan>
-StreamableWeights targetWeights(const Layout &layout, const Plan &plan, gguf::PlanOptions streams) {
+StreamableWeights targetWeights(const Layout &layout, const Plan &plan, gguf::PlanOptions streams,
+                                uint32_t layerImages, uint32_t firstMoeLayer) {
   streams.streamExperts = streams.streamExperts && layout.ffnKind == QwenFfnKind::SparseMoe;
   StreamableWeights result;
   std::vector<gguf::Image> streamed;
@@ -71,7 +74,7 @@ StreamableWeights targetWeights(const Layout &layout, const Plan &plan, gguf::Pl
                          residentExpertSlotsBytes(layout.experts);
     StreamedBlocks blocks;
     blocks.blocks = gguf::streamedExperts(
-        std::span(streamed).subspan(layout.leadingDenseLayers, layout.layers - layout.leadingDenseLayers));
+        std::span(streamed).subspan(firstMoeLayer, layerImages - firstMoeLayer));
     result.expertMinimumBytes = ExpertStore::minimumBytes(blocks, layout.moeBlockShape());
   }
   return result;
@@ -87,10 +90,12 @@ StreamableWeights streamableWeights(const std::filesystem::path &root, const Mod
         const std::filesystem::path directory = root / "target";
         if (descriptor.targetSource == TargetSource::Gguf) {
           const OpenGguf target(findTargetGgufs(directory));
-          const auto plan = [&](gguf::PlanOptions options) {
-            return gguf::planImages(target.file(), layout.ggufArchitecture, layout, options);
+          const GgufTargetPlan plan = ggufTargetPlan(layout);
+          const auto images = [&](gguf::PlanOptions options) {
+            options.exactlyMxfp8 = exactlyMxfp8;
+            return plan.images(target.file(), options);
           };
-          StreamableWeights weights = targetWeights(layout, plan, streams);
+          StreamableWeights weights = targetWeights(layout, images, streams, plan.layerImages, plan.firstMoeLayer);
           using Layout = std::remove_cvref_t<decltype(layout)>;
           if constexpr (std::is_same_v<Layout, Qwen3_5_4BLayout> ||
                         std::is_same_v<Layout, Qwen3_5_4BDFlashLayout> ||
@@ -98,7 +103,7 @@ StreamableWeights streamableWeights(const std::filesystem::path &root, const Mod
             if (ffn.mode != FfnWeightMode::Quantized) {
               const uint64_t limit = ffn.mode == FfnWeightMode::LimitedFp16 ? ffn.budgetBytes : UINT64_MAX;
               uint64_t cache = 0;
-              for (const gguf::Image &image : plan({}))
+              for (const gguf::Image &image : images({}))
                 for (const gguf::Repack &repack : image.repacks)
                   if (std::ranges::any_of(repack.sources, [](const auto &source) {
                         return source.name.ends_with(".ffn_gate.weight") ||
@@ -115,13 +120,18 @@ StreamableWeights streamableWeights(const std::filesystem::path &root, const Mod
         }
         if constexpr (std::remove_cvref_t<decltype(layout)>::loadsSafetensors) {
           const SafetensorsCheckpoint checkpoint(directory);
-          const auto norms = safetensors::normStorage(checkpoint, layout);
+          const SafetensorsTargetPlan plan = safetensorsTargetPlan(layout);
           return targetWeights(
-              layout, [&](gguf::PlanOptions options) { return safetensors::planImages(checkpoint, layout, norms, options); },
-              streams);
+              layout,
+              [&](gguf::PlanOptions options) {
+                options.exactlyMxfp8 = exactlyMxfp8;
+                return plan.images(checkpoint, options).images;
+              },
+              streams, plan.layerImages, plan.firstMoeLayer);
         } else {
           throw std::invalid_argument(std::string(layout.family) + " loads from a GGUF only");
         }
+
       },
       descriptor.target);
   if (descriptor.hasDraft())

@@ -127,7 +127,10 @@ struct D3::Impl {
     uint64_t estimated=0; for (const auto &p:plans) estimated += gguf::loadedBytes(p);
     for (auto &[buffer,bytes]:workspace(context)) estimated += (bytes+16383)/16384*16384;
     if (estimated>maximum) throw GgufError("D3 context and weights do not fit --max-memory");
-    GgufTargetLoader loader(b,images,{path},"qwen35",geometry,{},{},codes);
+    const GgufTargetPlan targetPlan{geometry.layers, 0, [&](const GgufFile &gguf, gguf::PlanOptions options) {
+      return gguf::planImages(gguf, "qwen35", geometry, options);
+    }};
+    GgufTargetLoader loader(b, images, {path}, targetPlan, {}, {}, codes);
     if (lite) { Qwen3_5_0_8BLayout layout; layout.decisionHeadSize=256; weights=loadQwen3_5_0_8BWeights(b,layout,std::ref(loader)); }
     else { Qwen3_5_4BLayout layout; layout.decisionHeadSize=256; weights=loadQwen3_5_4BWeights(b,layout,std::ref(loader)); }
     if (config[@"vision_config"]) {

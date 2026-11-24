@@ -43,6 +43,28 @@ UNUSABLE = {
         "--thinking-token-budget",
         "--thinking-end-text",
     },
+    # Its effort reaches its template, which tells the model, but the model
+    # opens its reasoning itself, which no thinking budget caps; it has no
+    # recurrent state and its vision tower is not served yet.
+    "Inkling-2-Mini": {
+        "--language-only",
+        "--state-format",
+        "--cached-states",
+        "--ple-memory",
+        "--sparse-kv-memory",
+        "--disable-ane",
+        "--recalibrate-ane",
+        "--max-image-pixels",
+        "--thinking-token-budget",
+        "--thinking-end-text",
+    },
+}
+# The context each family's models serve: their native window, and the most
+# past it, with YaRN, which stretches only the Qwen families'. Inkling 2's own
+# window, 1048576 tokens, is served up to the most --max-context takes.
+CONTEXT = {
+    "Flint": (262144, 262144),
+    "Inkling-2-Mini": (1010000, 1010000),
 }
 
 TEXT_DENSE = UNUSABLE["Qwen3.8-27B"] | {"--language-only", "--max-image-pixels"}
@@ -89,16 +111,15 @@ class OptionReportTests(unittest.TestCase):
             {name: set(family["unusable"]) for name, family in report.items()},
             UNUSABLE,
         )
-        # The text-only local models and Flint serve their native window.
+
         self.assertEqual(
             {
                 name: (family["context_tokens"], family["max_context_tokens"])
                 for name, family in report.items()
             },
             {
-                name: (
-                    (8192, 8192)
-                    if name in ("Julia-1", "Laya")
+                name: CONTEXT.get(name,
+                    (8192, 8192) if name in ("Julia-1", "Laya")
                     else (262144, 1010000 if name in YARN_FAMILIES else 262144)
                 )
                 for name in UNUSABLE
