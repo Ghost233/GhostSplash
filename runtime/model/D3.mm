@@ -1,7 +1,6 @@
 #include "model/D3.hpp"
 #include "model/GgufTarget.hpp"
 #include "model/Qwen3_5_4B.hpp"
-#include "model/QwenVision.hpp"
 #include "model/VisionLoader.hpp"
 #include "model/WeightImages.hpp"
 #include "ops/D3.hpp"
@@ -23,7 +22,7 @@ struct D3::Impl {
   metal::MetalBackend &backend;
   ops::Linear linear;
   WeightImages images;
-  std::optional<QwenVisionWeights> visionWeights;
+  std::optional<VisionTowerWeights> visionWeights;
   std::unique_ptr<ops::Vision> vision;
   std::variant<Qwen3_5_0_8BWeights, Qwen3_5_4BWeights> weights;
   QwenTargetDimensions geometry;
@@ -138,7 +137,7 @@ struct D3::Impl {
       VisionLoader projector(configPath.parent_path()/"vision", VisionSource::Gguf, ops::kQwen4BVision);
       if (visionImageBytes(projector.layout()) > maximum - std::min(maximum, estimated))
         throw GgufError("PPLX vision weights exceed --max-memory");
-      visionWeights.emplace(loadQwenVisionWeights(backend, images, projector));
+      visionWeights.emplace(loadVisionTowerWeights(backend, images, projector));
     }
     weightSize=b.memoryStats().allocatedBytes;
     ops::LinearScratchSize need;
@@ -179,7 +178,8 @@ struct D3::Impl {
       throw std::invalid_argument("PPLX readouts must identify ordered marker tokens");
     if (!in.images.empty() && !visionWeights)
       throw std::invalid_argument("this encoder is serving without vision");
-    if (auto error = imageSpansValidationError(in.images, in.tokens.size(), in.pixels.size()))
+    if (auto error = imageSpansValidationError(in.images, in.tokens.size(), in.pixels.size(),
+                                               ops::kQwen4BVision.patchSize))
       throw std::invalid_argument(std::string(*error));
     for (const auto &image : in.images)
       if (!std::ranges::all_of(in.tokens.subspan(image.offset, image.tokens), [](uint32_t token) { return token == 248056; }))
@@ -226,10 +226,11 @@ struct D3::Impl {
     size_t pixelOffset = 0;
     for (const auto &image : in.images) {
       const auto grid = image.grid();
-      auto pixels = allocate(image.pixelBytes(), "pplx-image-pixels");
+      const uint64_t pixelBytes = image.pixelBytes(ops::kQwen4BVision.patchSize);
+      auto pixels = allocate(pixelBytes, "pplx-image-pixels");
       auto embedding = allocate(uint64_t{grid.mergedTokens()} * d.hiddenSize * 2, "pplx-image-embedding");
-      std::memcpy(pixels.contents(), in.pixels.data() + pixelOffset, image.pixelBytes());
-      pixelOffset += image.pixelBytes();
+      std::memcpy(pixels.contents(), in.pixels.data() + pixelOffset, pixelBytes);
+      pixelOffset += pixelBytes;
       vision->encode(g, grid, pixels, embedding);
       ops::RowCopy::add(g, embedding, {0,d.hiddenSize,0}, hidden[0], {image.offset,d.hiddenSize,0}, image.tokens, d.hiddenSize);
     }

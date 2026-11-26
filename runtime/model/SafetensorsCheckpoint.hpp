@@ -5,7 +5,9 @@
 #include <cstddef>
 #include <filesystem>
 #include <memory>
+#include <string>
 #include <string_view>
+#include <vector>
 
 namespace splash::model {
 
@@ -21,6 +23,8 @@ public:
   [[nodiscard]] const SourceTensor *find(std::string_view name) const noexcept;
   [[nodiscard]] const SourceTensor &require(std::string_view name) const;
   [[nodiscard]] size_t tensorCount() const noexcept;
+  // The names of its tensors that start with prefix, in order.
+  [[nodiscard]] std::vector<std::string> names(std::string_view prefix) const;
   void checkUnchanged() const;
 private:
   struct Impl;

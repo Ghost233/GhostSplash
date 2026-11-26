@@ -188,6 +188,6 @@ dense_attention<dimensions>(device bfloat *, device bfloat *, device bfloat *, \
                             device bfloat *, constant DenseAttentionParams &, \
                             uint2, uint);
 
-// The compact and default vision towers' head dimensions.
-DENSE_ATTENTION_KERNEL(64)
+// Vision heads of 72 for Qwen3.5 and 64 for Inkling 2 and StartLux.
 DENSE_ATTENTION_KERNEL(72)
+DENSE_ATTENTION_KERNEL(64)
