@@ -135,7 +135,7 @@ struct D3::Impl {
     if (config[@"vision_config"]) {
       if (decisionType != "pplx-decider-v3") throw GgufError("this decision encoder does not support vision");
       VisionLoader projector(configPath.parent_path()/"vision", VisionSource::Gguf, ops::kQwen4BVision);
-      if (visionImageBytes(projector.layout()) > maximum - std::min(maximum, estimated))
+      if (projector.image().bytes > maximum - std::min(maximum, estimated))
         throw GgufError("PPLX vision weights exceed --max-memory");
       visionWeights.emplace(loadVisionTowerWeights(backend, images, projector));
     }

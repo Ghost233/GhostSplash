@@ -158,9 +158,9 @@ DFlashDraft::DFlashDraft(const DFlashDraftWeights &weights,
                          metal::MetalBackend &backend,
                          const ops::ExecutionPlans &operators,
                          const ops::Projection &head, ops::DraftVocabulary subset,
-                         ops::LogitFinishValues finish)
+                         ops::LogitFinishValues finish, ops::StopTokens stopTokens)
     : weights_(weights), backend_(backend), operators_(operators),
-      selector_(weights.layout.vocabularySize), head_(head), subset_(subset), finish_(finish),
+      selector_(finish.tokens, stopTokens), head_(head), subset_(subset), finish_(finish),
       subsetHead_(subsetRows(backend, head, subset)),
       contextKvProjections_(contextKvRows(backend, weights)) {
   if (head.outputSize != weights.layout.vocabularySize)
@@ -210,7 +210,9 @@ void DFlashDraft::addSelection(metal::CommandGraph &graph, const ops::DraftSelec
     selected.compactValidRows = step.compactValidRows;
   }
   selector_.add(graph, selected, {weights_.predecessorCodebook, weights_.successorCodebook}, step.vocabulary,
-                step.lanes, weights_.layout.kind == DraftKind::Standard, finish_.softcap);
+                head(step.vocabulary).outputSize, step.lanes,
+                operators_.draftSelectorShards(static_cast<uint32_t>(step.lanes.size())),
+                weights_.layout.kind == DraftKind::Standard, finish_.softcap);
 }
 
 void DFlashDraft::addContextPrefill(

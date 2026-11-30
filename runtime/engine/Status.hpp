@@ -13,6 +13,7 @@
 #include "model/ExpertStoreStats.hpp"
 #include "model/KvReadStats.hpp"
 #include "model/Model.hpp"
+#include "model/SlotFile.hpp"
 #include "model/SparseRowStore.hpp"
 
 #include <array>
@@ -84,6 +85,8 @@ struct StatusSample final {
   // None for a target that keeps its KV in memory.
   std::optional<KvSpill> kvSpill;
   std::optional<RuntimeFeatureSnapshot> features{};
+  // Damage the persistent cache's files showed (disk.damage).
+  model::SlotFileDamage cacheDamage{};
 };
 
 // Single source for /status and native protocol status events.
