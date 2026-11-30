@@ -215,12 +215,20 @@ void testServerCommandLines(const char *path) {
       {"fast_topk", [](NativeArguments &read) { read.optionalFeatures.fastTopK = true; }},
       {"features_off", [](NativeArguments &) {}},
       {"recalibrate_ane", [](NativeArguments &read) { read.recalibrateAne = true; }},
-      {"activations_bf16", [](NativeArguments &read) { read.activations = ops::ActivationPrecision::Bf16; }},
+      {"activations_bf16",
+       [](NativeArguments &read) {
+         read.activations = ops::ActivationPrecision::Bf16;
+         read.int8Activations = ops::Int8Activations::Off;
+       }},
       {"verify_rows_all", [](NativeArguments &read) { read.verifyRows = model::VerifyRows::All; }},
       // The defaults the server leaves out are the engine's: each meaning
       // names the value, so a change of the engine's default fails it.
       {"verify_rows_auto", [](NativeArguments &read) { read.verifyRows = model::VerifyRows::Auto; }},
-      {"activations_auto", [](NativeArguments &read) { read.activations = ops::ActivationPrecision::Auto; }},
+      {"activations_auto",
+       [](NativeArguments &read) {
+         read.activations = ops::ActivationPrecision::Auto;
+         read.int8Activations = ops::Int8Activations::On;
+       }},
       {"max_concurrent_requests", [](NativeArguments &read) { read.lanes = 8; }},
       {"max_concurrent_requests_default", [](NativeArguments &read) { read.lanes = 4; }},
       {"kv_format_default", [](NativeArguments &read) { read.kvFormat = kv::Format::Int8; }},

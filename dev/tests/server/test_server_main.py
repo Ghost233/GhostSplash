@@ -79,7 +79,9 @@ class ServerMainTests(unittest.TestCase):
             load.assert_called_once_with(
                 held_root / "tokenizer", local_files_only=True, trust_remote_code=False
             )
-            templates.assert_called_once_with(tokenizer, override="custom template")
+            templates.assert_called_once_with(
+                tokenizer, override="custom template", opens_own_message=False
+            )
             self.assertEqual(tokenizer.chat_template, "original")
 
     def test_sigterm_uses_the_normal_main_cleanup_path(self):

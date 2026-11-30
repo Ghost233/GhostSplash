@@ -495,7 +495,13 @@ class OperationHttpTests(HarnessTestCase):
         self.assertFalse(json.loads(payload)["lease_released"])
 
     def test_native_request_error_confirms_terminal_after_release(self):
-        failure = runtime.RequestFailed(1, b"capacity_exhausted", b"no capacity")
+        failure = runtime.RequestFailed(
+            1,
+            b"capacity_exhausted",
+            b"no capacity",
+            capacity_limit=wire.CapacityLimit.MEMORY,
+            fits_tokens=1,
+        )
         native = FakeRuntime(Plan(exception=failure))
         harness = self.harness(native)
         headers = {

@@ -1294,10 +1294,6 @@ class NativeBackend:
                 queued = latency.get("queue_to_start_ms")
                 if queued is not None:
                     job.latency.metrics.observe("native_queue", queued / 1000.0)
-        except engine_runtime.RequestFailed as request_error:
-            if job.operation is not None:
-                job.operation.failed(job, call)
-            error = self._api_error(request_error)
         except (engine_runtime.EngineUnhealthy, engine_runtime.ProtocolFatal):
             if job.operation is not None:
                 job.operation.unknown(job)
@@ -1317,6 +1313,8 @@ class NativeBackend:
                         self._recovery_retry_after_locked(),
                     )
         except engine_runtime.RequestFailed as failure:
+            if job.operation is not None:
+                job.operation.failed(job, call)
             # A request that does not fit even alone, as the engine says, is
             # answered as a prompt over the context; the console keeps the
             # engine's sentence (_record).
