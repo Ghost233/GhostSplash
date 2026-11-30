@@ -45,8 +45,14 @@
   （6465 组，1573 条管道 / 15 个设备），比对模式全部 PASS。
 - `dev/tests/engine/protocol_golden.txt` 的 `start` 与错误帧按合并后的 `Protocol`
   更新，`build/engine-tests/protocol` 通过。
-- `dev/tests/server` 的 `test_chat_formats`（64 项）与 `test_runtime`（81 项）通过。
+- `make test-engine-cpu` 全通过（engine 520、memory-ledger 90、native-engine-loop 55、ragged-scheduler 63 等）；
 - `dev/tools/check_architecture.py`：`runtime/engine` 35,468 行，预算同步更新为 35,468。
+- 合并后修掉的三处集成问题：`server/backend.py` 里重复的 `RequestFailed` 处理器（前者缺 1.7.4 的 capacity 分支，
+  把「放不下」的请求答成 500）；`ChatTemplates` 调用多出 `opens_own_message`；`native_arguments_test` 的
+  `activations auto|bf16` 同时设置 `activations` 与 `int8Activations`。
+- `dev/tests/server` 全套 1332 项：除 PDF/document 相关 50 项外全部通过。这 50 项需要 `sandbox-exec` 启动
+  document worker，在受限环境里 `sandbox-exec: sandbox_apply: Operation not permitted`（返回码 71），
+  属于运行环境限制，需在普通终端复跑。
 
 ## 待跟踪
 
