@@ -150,7 +150,7 @@ void printUsage(std::string_view executable) {
       " MAX_CONTEXT|auto MAX_MEMORY_BYTES|auto [MAX_CACHE_DISK_BYTES]"
       " [--kv-format int8|bf16|q4h|q4_0|q4_0_unrotated] [--state-format fp32|bf16] [--cached-states int8|exact] [--decode-share SHARE]"
       " [--max-image-patches PATCHES] [--persistent-cache on|off] [--cache-dir DIRECTORY]"
-      " [--max-cache-disk-writes BYTES]"
+      " [--max-cache-disk-writes BYTES] [--cache-history-spacing TOKENS]"
       " [--experimental-quantized-ffn on|off]"
       " [--idle-release SECONDS|off] [--idle-sleep prevent|allow] [--ane on|off]"
       " [--ane-ffn-share auto|SHARE] [--ane-ffn-minimum-rows ROWS]"
@@ -231,6 +231,7 @@ bootstrapConfig(const engine::NativeArguments &arguments) {
   config.resources.maximumMemoryBytes = arguments.maxMemoryBytes;
   config.resources.cacheDisk = arguments.maxCacheDisk;
   config.resources.cacheDiskWritesPerDay = arguments.maxCacheDiskWritesBytes;
+  config.resources.cacheHistorySpacingTokens = arguments.cacheHistorySpacingTokens;
   config.resources.persistentCache = arguments.persistentCache;
   config.resources.cacheRoot = arguments.cacheRoot;
   if (const std::filesystem::path caches = splashCaches();
