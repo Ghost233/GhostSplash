@@ -73,7 +73,12 @@ class StandardDFlashTest(unittest.TestCase):
             selected, files = upstream._draft(self.target, None, draft)
         self.assertEqual(selected.identity(), {"repo": REPO, "revision": REVISION})
         self.assertEqual(set(files), {"draft/config.json", "draft/model.safetensors"})
-        installed = {"sources": {"draft": None}, "target_format": "mlx-affine"}
+        installed = {
+            "sources": {"draft": None},
+            "target_format": "mlx-affine",
+            "quantizable_weights": [],
+            "reasoning": None,
+        }
         self.assertEqual(
             upstream._changes(installed, FAMILY, draft),
             [f"its draft is now {REPO}@{REVISION[:12]}"],
