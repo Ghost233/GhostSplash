@@ -410,11 +410,11 @@ NOTE_ALLOWANCE: dict[str, int] = {
 # (Scheduler::promoteStarved), admission that seeks lanes and holds refused
 # starts' followers back by each start's own priority, and the priority a
 # request is scheduled at in its snapshot, which engine-sim's release guard
-# reads.
-# 35,468 adds 346 for GhostSplash's scoring, prefill-only requests and
-# runtime extensions, over 1.7.4's 35,122: the count the check prints after
-# the merge replaces the earlier placeholder.
-ENGINE_LINE_BUDGET = 35_523
+# reads. 35,196 adds 21, raised by the owner on 2026-12-03, for the hot block
+# cache's automatic target, which grows into the readers' memory the history
+# staging already sets aside (planParts' growHotTarget).
+# Preserve the budget for GhostSplash’s scoring and prefill-only extensions.
+ENGINE_LINE_BUDGET = 35_544
 C_LIKE_SUFFIXES = SOURCE_SUFFIXES | {".swift"}
 HASH_COMMENT_SUFFIXES = {"", ".sh", ".bash", ".fish", ".mk", ".yml", ".yaml", ".toml"}
 C_LIKE_COMMENT = re.compile(

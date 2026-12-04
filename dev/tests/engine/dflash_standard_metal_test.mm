@@ -165,8 +165,8 @@ void run(MetalBackend &backend, bool causal) {
   weights.contextProjection = projection(backend, Hidden, weights.layout.targetHiddenSize(), 7);
   weights.hiddenNorm = {ones(backend, Hidden), false};
   const auto &linear = operators.draftLinear();
-  const auto &target = operators.linear();
-  const DFlashDraft draft(weights, backend, operators, head, {});
+  const auto &target = operators.decodeLinear();
+  const DFlashDraft draft(weights, backend, operators, head, {}, {.tokens = Vocabulary}, {});
   const uint32_t storageLanes = draft.decodeStorageLanes(1);
   require(storageLanes >= 1 && storageLanes <= ExecutionLimits::maximumBatchWidth,
           "standard draft storage planning treated absent dynamic projections as matrices");
@@ -178,7 +178,8 @@ void run(MetalBackend &backend, bool causal) {
   size.include(target.scratchSize(head.shape(), Rows));
   const LinearScratch scratch{allocated(backend,size.input), allocated(backend,size.sums),
       allocated(backend,size.partials), allocated(backend,size.counters), allocated(backend,size.rotated)};
-  const auto aw = DraftAttention::plan(weights.layout.attentionShape(), 1).workspace();
+  const auto attentionPlan = operators.draftAttention(weights.layout.attentionShape(), 1);
+  const auto aw = attentionPlan.workspace();
   const uint32_t storageRows = std::max(storageLanes * Rows, target.storageRows(Rows, head.shape()));
   const auto hidden = [&] { return allocated(backend, storageRows * Hidden * 2); };
   DFlashDecodeBuffers buffers;
@@ -208,7 +209,7 @@ void run(MetalBackend &backend, bool causal) {
     splash::test::rejects([&] {
       DraftAttention::addDecode(refused,
           {buffers.attention, absent, buffers.persistentValues[0], buffers.queryKeys, buffers.queryValues},
-          lengths, DraftAttention::plan(weights.layout.attentionShape(), 1),
+          lengths, attentionPlan,
           {capacity, causal ? 4096u : 0u, causal});
     }, "draft key ring buffer holds", "standard attention accepted an absent active cache");
     require(refused.empty(), "absent active draft cache encoded an attention dispatch");

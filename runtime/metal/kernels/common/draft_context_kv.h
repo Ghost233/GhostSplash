@@ -3,10 +3,11 @@
 #include "metal/abi/KernelABI.h"
 #include "metal/kernels/common/rms_inverse.h"
 
-// One KV head of one context row at `position`: the row's keys, then its
-// values (KWidth each), at `source`, and its RoPE rows. The keys are
-// normalized and rotated into the ring slot of the position; the values are
-// copied there.
+// One KV head of one context row at `position` of a draft of KVHeads KV
+// heads: the row's keys, then its values (KWidth each), at `source`, and its
+// RoPE rows. The keys are normalized and rotated into the ring slot of the
+// position; the values are copied there.
+template <uint KVHeads>
 inline void draft_context_kv_phase(
     device const bfloat *source, device const bfloat *k_norm,
     device const float *rope_cos, device const float *rope_sin,
@@ -14,7 +15,7 @@ inline void draft_context_kv_phase(
     uint head_index, uint thread_index, uint lane, uint simd_group,
     threadgroup float *reductions, threadgroup bfloat *normalized) {
   constexpr uint HeadDim = SPLASH_DRAFT_HEAD_DIMENSION;
-  constexpr uint KWidth = SPLASH_DRAFT_KV_HEADS * HeadDim;
+  constexpr uint KWidth = KVHeads * HeadDim;
   // Full-attention storage never wraps or overwrites its prefix.
   if (!capacity || (!sliding_window && position >= capacity))
     return;

@@ -53,7 +53,7 @@ from install import assembly, families, hub, models, paths, upstream
 UNSUPPORTED = (
     "no supported model has this architecture [(]{}[)]; "
     "supported: Qwen3.8-27B, Qwen3.6-35B-A3B, Qwen3.5-122B-A10B [(]Ornith-1.5-122B[)], Qwen3.8-Flash-Next, "
-    "Qwen3.5-4B"
+    "Qwen4-35B-A3B, Qwen3.5-4B"
 )
 
 
@@ -303,6 +303,46 @@ class UpstreamTest(unittest.TestCase):
             ),
         ):
             upstream.check_model("mlx-affine", "none", config)
+
+    def test_gguf_selection_passes_over_mtp_heads_and_importance_matrices(self):
+        # ggml-org/Qwen4-35B-A3B-GGUF's files: an MTP head beside each quant
+        # and an importance matrix at the root are no targets, so each
+        # quant's name selects it; its BF16 file is selected too, which the
+        # installer's header check then refuses as unquantized.
+        files = {
+            "Qwen4-35B-A3B-BF16.gguf",
+            "Qwen4-35B-A3B-Q4_K_M.gguf",
+            "Qwen4-35B-A3B-Q6_K.gguf",
+            "Qwen4-35B-A3B-Q8_0.gguf",
+            "imatrix-Qwen4-35B-A3B.gguf",
+            "mmproj-Qwen4-35B-A3B-BF16.gguf",
+            "mtp-Qwen4-35B-A3B-BF16.gguf",
+            "mtp-Qwen4-35B-A3B-Q4_K_M.gguf",
+            "mtp-Qwen4-35B-A3B-Q8_0.gguf",
+        }
+        for variant in ("Q4_K_M", "Q6_K", "Q8_0", "BF16"):
+            self.assertEqual(
+                upstream.select_gguf(files, variant),
+                ([f"Qwen4-35B-A3B-{variant}.gguf"], False),
+            )
+        self.assertEqual(
+            [target.files for target in upstream.root_targets(files)],
+            [
+                (f"Qwen4-35B-A3B-{variant}.gguf",)
+                for variant in ("BF16", "Q4_K_M", "Q6_K", "Q8_0")
+            ],
+        )
+        # unsloth's Flash-Next repository keeps an MTP head at its root too.
+        self.assertEqual(
+            upstream.select_gguf(
+                {
+                    "Q8_0/Qwen3.8-Flash-Next-Q8_0-00001-of-00001.gguf",
+                    "mtp-Qwen3.8-Flash-Next-Q8_0.gguf",
+                },
+                "Q8_0",
+            ),
+            (["Q8_0/Qwen3.8-Flash-Next-Q8_0-00001-of-00001.gguf"], False),
+        )
 
     def test_gguf_selection_is_exact_and_takes_split_variant_folders(self):
         files = {
@@ -1529,7 +1569,7 @@ class UpstreamTest(unittest.TestCase):
             f"{MODEL}@{'b' * 40}: no supported model has this architecture (text "
             "config head_dim: safetensors 128, Qwen3.8-27B 256); supported: Qwen3.8-27B, "
             "Qwen3.6-35B-A3B, Qwen3.5-122B-A10B (Ornith-1.5-122B), Qwen3.8-Flash-Next, "
-            "Qwen3.5-4B",
+            "Qwen4-35B-A3B, Qwen3.5-4B",
             warnings,
         )
         self.assertEqual(chosen.link.resolve(), installed)

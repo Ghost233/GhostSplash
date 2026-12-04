@@ -49,6 +49,8 @@ model::DFlashDraftLayout draftOf(const Family &family) {
       return test::qwen3_5_122BDraft();
     if (family.family == model::Qwen4ExpLayout{}.family)
       return test::flashNextDraft();
+    if (family.family == model::kQwen4_35BLayout.family)
+      return test::qwen4_35bDraft();
     if (family.family == model::FlintLayout{}.family)
       return test::flintDraft();
     if (family.family == model::Inkling2LoopLayout{}.family)
