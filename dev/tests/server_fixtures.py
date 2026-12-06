@@ -995,6 +995,7 @@ def main_args(**overrides):
             "encoder_submit_batch_size": 4,
             "recalibrate_ane": False,
             "activations": None,
+            "loop_adapter": None,
             "verify_rows": "auto",
             "max_image_pixels": images.MAX_PIXELS,
             "request_timeout": None,

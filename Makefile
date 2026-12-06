@@ -348,6 +348,7 @@ ENGINE_CPP_SOURCES := \
 	runtime/model/ModernBert.cpp \
 	runtime/encoder/Service.cpp \
 	runtime/model/Qwen4Exp.cpp \
+	runtime/model/Qwen4Loop.cpp \
 	runtime/model/Qwen4Steps.cpp \
 	runtime/model/Qwen4ExpTarget.cpp \
 	runtime/model/Flint.cpp \
