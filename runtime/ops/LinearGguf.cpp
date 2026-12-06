@@ -315,7 +315,7 @@ void Linear::addGguf(metal::CommandGraph &graph, const LinearBuffers &b,
   }
   // The 4B's ordinary path supplies one row. Keep verify's eight-row
   // plans intact and use the scalar projection only for its dense shapes.
-  if (w.rows == 1 && !gate && !p.rotation && !p.planeInputs() &&
+  if (w.rows == 1 && w.epilogue != LinearEpilogue::HyperLow && !gate && !p.rotation && !p.planeInputs() &&
       (k == 2560 || w.matrix.outputSize == 2560)) {
     Projection single = p;
     single.destination = plan.destination();

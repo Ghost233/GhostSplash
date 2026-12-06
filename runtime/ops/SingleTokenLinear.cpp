@@ -29,6 +29,8 @@ const char *suffix(LinearEpilogue epilogue, FloatOutput destination) {
     case LinearEpilogue::UpWithGate: return "g";
     case LinearEpilogue::GateUp:
       throw std::invalid_argument("single-token gate/up requires a gate dispatch followed by up-with-gate");
+    case LinearEpilogue::HyperLow:
+      throw std::invalid_argument("single-token projection does not support the hyper-connection low step");
   }
   throw std::invalid_argument("unknown single-token epilogue");
 }
