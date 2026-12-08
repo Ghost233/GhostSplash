@@ -1459,6 +1459,18 @@ def parse_args(argv=None):
     return args
 
 
+def _loop_adapter_folder(adapter):
+    """The local folder --loop-adapter names: a Hub repository's
+    (serve_options.HubLoopAdapter) once its files are in the Hub cache,
+    fetched unless HF_HUB_OFFLINE is set; a local one as it is."""
+    if not isinstance(adapter, serve_options.HubLoopAdapter):
+        return adapter
+    from install import hub
+
+    names = [f"{adapter.folder}/{name}" for name in serve_options.LOOP_ADAPTER_FILES]
+    return hub.Repository.resolve(adapter.repo).download(names)[names[0]].parent
+
+
 def _sampling_defaults(family, args):
     """What a request gets for each sampling field it leaves out: the
     family's published sampling, with --sampling-default's values over it,
@@ -1697,6 +1709,7 @@ def main():
                 "release serves: prepare it again"
             )
         stage = "configuration"
+        args.loop_adapter = _loop_adapter_folder(args.loop_adapter)
         if args.reasoning_effort is not None and not (
             family.chat_format.reasoning_switch
         ):
@@ -1885,6 +1898,7 @@ def main():
             default_thinking_token_budget=args.thinking_token_budget,
             decision_config=decision_config,
             systemone_config=systemone_config,
+            strict_thinking=args.strict_thinking,
         )
         server.app = app
         server.server_activate()

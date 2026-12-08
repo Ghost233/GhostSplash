@@ -219,10 +219,14 @@ class RequestFlag(IntFlag):
     # Report the prompt's progress while it prefills (PromptProgressEvent).
     RETURN_PROGRESS = 1 << 1
     # score_tokens carry ordered option-end positions; the final position is the query.
-    DECISION_SCORING = 1 << 2
+    DECISION_SCORING = 1 << 6
     DECISION_SCORE_TYPE = 1 << 3
     DECISION_NOUL_TYPE = 1 << 4
     INLINE_READOUTS = 1 << 5
+    # While the thinking is open, never select the model's stop tokens: it
+    # ends only at the thinking budget's close or also_ends. Only
+    # unconstrained generation with a thinking budget can carry it.
+    STRICT_THINKING = 1 << 2
 
 
 # A request with any other bit set is a request error.
@@ -233,6 +237,7 @@ _REQUEST_FLAG_BITS = int(
     | RequestFlag.DECISION_SCORE_TYPE
     | RequestFlag.DECISION_NOUL_TYPE
     | RequestFlag.INLINE_READOUTS
+    | RequestFlag.STRICT_THINKING
 )
 
 
@@ -1018,6 +1023,15 @@ def _validated_request(
         _fail_request(
             IssueCode.INVALID_CONSTRAINT,
             "only unconstrained generation can ignore end-of-sequence",
+            request_id,
+        )
+    # Strict thinking ends where the thinking budget's end does.
+    if flags & RequestFlag.STRICT_THINKING and (
+        scores or constraint is not ConstraintMode.NONE or thinking is None
+    ):
+        _fail_request(
+            IssueCode.INVALID_CONSTRAINT,
+            "only unconstrained generation with a thinking budget can think strictly",
             request_id,
         )
     try:

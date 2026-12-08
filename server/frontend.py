@@ -30,6 +30,7 @@ from .documents import render_files
 from .errors import (
     APIError,
     ContextLengthError,
+    FrameSizeError,
     RequestValidationError,
     field_error,
     remaining_request_time,
@@ -211,6 +212,7 @@ class Frontend:
         systemone_config=None,
         default_thinking_token_budget=None,
         sampling_defaults=None,
+        strict_thinking=False,
     ):
         # What the engine serves, from its Ready (backend.runtime.capabilities):
         # the context follows the latest engine (max_context); its lanes are
@@ -289,6 +291,9 @@ class Frontend:
         ):
             raise ValueError("invalid default_thinking_token_budget")
         self.default_thinking_token_budget = default_thinking_token_budget
+        # Whether a thinking request's thinking ends only at its close, never
+        # at a stop token (--strict-thinking).
+        self.strict_thinking = strict_thinking
         # The served family's published sampling, by field: what a request
         # gets for each of these it leaves out. Each is a value a request may
         # send, so a request that leaves it out is never refused for it.
@@ -474,7 +479,7 @@ class Frontend:
             + 4 * wire.MAX_THINKING_END_TOKENS
         )
         if frame_bytes > wire.MAX_FRAME_PAYLOAD_BYTES:
-            raise APIError(400, "images exceed the request size limit")
+            raise FrameSizeError()
 
     def _image_positions(self, tokens, images):
         if not images:
@@ -796,7 +801,11 @@ class Frontend:
             template_kwargs.pop("reasoning_effort", None)
         template_effort = template_kwargs.get("reasoning_effort")
         messages, system_tools, later = _declarations(
-            normalize_messages(body.get("messages"), vision=self.vision)
+            normalize_messages(
+                body.get("messages"),
+                vision=self.vision,
+                frames_text_parts=self.chat_templates.frames_text_parts,
+            )
         )
         # Every declaration's tools share one name space, tool_choice and
         # grammar with the top-level ones.
@@ -1085,6 +1094,13 @@ class Frontend:
         )
         if not max_new:
             constraint = None
+        elif (
+            self.strict_thinking
+            and thinking
+            and constraint is None
+            and not options.ignore_eos
+        ):
+            flags |= wire.RequestFlag.STRICT_THINKING
         return self._generation_job(
             options,
             prompt_tokens,

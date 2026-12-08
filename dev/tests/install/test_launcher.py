@@ -690,7 +690,6 @@ class LauncherTests(unittest.TestCase):
             "--encoder-submit-batch-size",
             "--experimental-quantized-ffn",
             "--chat-template-file",
-            "--loop-adapter",
             "--reasoning-effort",
         }
         self.assertIn("--max-memory", flags)
