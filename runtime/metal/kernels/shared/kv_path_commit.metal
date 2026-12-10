@@ -13,9 +13,12 @@ PAGED_ATTENTION_PATH_COMMIT(attention_q8_commit_kv4_d128, 4, 128, int8_t, false)
 PAGED_ATTENTION_PATH_COMMIT(attention_bf16_commit_kv4_d128, 4, 128, bfloat, false)
 PAGED_ATTENTION_PATH_COMMIT(attention_q8_commit_kv2_vt, 2, 256, int8_t, true)
 PAGED_ATTENTION_PATH_COMMIT(attention_bf16_commit_kv2_vt, 2, 256, bfloat, true)
+// Q4H over the dense page loop's geometries, and Q4_0's blocks.
 PAGED_ATTENTION_PATH_COMMIT(attention_q4h_commit, 4, 256, uchar, false)
 PAGED_ATTENTION_PATH_COMMIT(attention_q4h_commit_kv2_g8, 2, 256, uchar, false)
 PAGED_ATTENTION_PATH_COMMIT(attention_q4h_commit_kv2_vt, 2, 256, uchar, true)
 PAGED_ATTENTION_PATH_COMMIT(attention_q4_0_commit, 4, 256, SplashQ4Block, false)
 PAGED_ATTENTION_PATH_COMMIT(attention_q4_0_commit_kv2_g8, 2, 256, SplashQ4Block, false)
+// NVFP4, the KV format Qwen4-35B-A3B was trained with (kv_nvfp4.h).
+PAGED_ATTENTION_PATH_COMMIT(attention_nvfp4_commit_kv2_vt, 2, 256, SplashKvNvfp4, true)
 #undef PAGED_ATTENTION_PATH_COMMIT

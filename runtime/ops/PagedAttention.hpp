@@ -101,6 +101,10 @@ inline constexpr uint32_t kAttentionSequenceSplits = 2 * kv::kAttentionMaximumSp
 struct AttentionVariant final {
   bool rotated = true;
   uint32_t windowTokens = 0;
+  // Maximum complete blocks each row selects on a sparse layout (0: unbounded,
+  // full history); caps a sparse decode tile's split grid to the splits its
+  // selected list can use instead of full committed history.
+  uint32_t selectedBlocks = 0;
   bool operator==(const AttentionVariant &) const = default;
 };
 
@@ -263,6 +267,9 @@ struct BlockListRows final {
 // kernels and of their split counts.
 class PagedAttention final {
 public:
+  // Formats compiled for this attention geometry and page order.
+  [[nodiscard]] static kv::Formats compiledKvFormats(uint32_t queryHeads, kv::Layout layout) noexcept;
+
   // The plan of a command's sequences (their chunks, in row order), whose
   // dispatches each fit `capacity`, a workspace. Each sequence's tiles take
   // the history splits its rows and the pages its tiles read of its history

@@ -401,6 +401,10 @@ std::optional<ProtocolIssue> validateRequest(const RequestFrame &request,
                      "thinking end token count must be in [1, " +
                          std::to_string(kMaximumThinkingEndTokens) + "]");
     }
+    if (request.thinkingBudget->start.size() > kMaximumThinkingStartTokens) {
+      return invalid(IssueCode::InvalidCount,
+                     "thinking start token count exceeds its limit");
+    }
     // Thinking ends where its end does, and nowhere inside it.
     if (const char *reason = request.thinkingBudget->unusable())
       return invalid(IssueCode::InvalidCount, reason);
@@ -416,6 +420,12 @@ std::optional<ProtocolIssue> validateRequest(const RequestFrame &request,
       (scoring || request.constraint != ConstraintMode::None || !request.thinkingBudget)) {
     return invalid(IssueCode::InvalidConstraint,
                    "only unconstrained generation with a thinking budget can think strictly");
+  }
+  // Thinking opens again where the budget's start does.
+  if ((request.flags & RequestThinkingReturns) &&
+      (!request.thinkingBudget || request.thinkingBudget->start.empty())) {
+    return invalid(IssueCode::InvalidCount,
+                   "only a thinking budget with a start can open thinking again");
   }
   return std::nullopt;
 }
@@ -821,6 +831,7 @@ ProtocolResult<ClientMessage> decodeRequest(std::vector<uint8_t> &&payload,
   uint32_t imageSpanCount = 0;
   uint32_t scoreCount = 0;
   uint32_t thinkingEndCount = 0;
+  uint32_t thinkingStartCount = 0;
   ThinkingBudget thinking;
   if (!reader.u64(request.requestId) || !reader.u8(priority) ||
       !reader.u8(constraint) ||
@@ -840,7 +851,8 @@ ProtocolResult<ClientMessage> decodeRequest(std::vector<uint8_t> &&payload,
       !reader.u32(request.flags) || !reader.u64(request.cacheSalt.lo) ||
       !reader.u64(request.cacheSalt.hi) || !reader.u32(thinking.tokens) ||
       !reader.u32(thinkingEndCount) || !reader.u32(thinking.alsoEnds) ||
-      !reader.u32(request.headTokens)) {
+      !reader.u32(request.headTokens) ||
+      !reader.u32(thinkingStartCount)) {
     return failure<ClientMessage>(
         makeIssue(FailureClass::ProtocolFatal, IssueCode::InvalidPayloadLength,
                   0, "request fixed payload is truncated"));
@@ -853,14 +865,19 @@ ProtocolResult<ClientMessage> decodeRequest(std::vector<uint8_t> &&payload,
                      "request flags are not defined by native protocol"));
   }
   if (thinking.tokens == kNoThinkingBudget &&
-      (thinkingEndCount || thinking.alsoEnds))
+      (thinkingEndCount || thinking.alsoEnds || thinkingStartCount))
     return failure<ClientMessage>(
         requestIssue(IssueCode::InvalidCount, request.requestId,
-                     "thinking end tokens need a thinking budget"));
+                     "thinking start and end tokens need a thinking budget"));
   if (thinkingEndCount > kMaximumThinkingEndTokens) {
     return failure<ClientMessage>(
         requestIssue(IssueCode::InvalidCount, request.requestId,
                      "thinking end token count exceeds its limit"));
+  }
+  if (thinkingStartCount > kMaximumThinkingStartTokens) {
+    return failure<ClientMessage>(
+        requestIssue(IssueCode::InvalidCount, request.requestId,
+                     "thinking start token count exceeds its limit"));
   }
   if (scoreCount > ExecutionLimits::maximumScoreOptions) {
     return failure<ClientMessage>(
@@ -897,7 +914,8 @@ ProtocolResult<ClientMessage> decodeRequest(std::vector<uint8_t> &&payload,
   }
   const size_t pixelsOffset = payload.size() - reader.remaining();
   const uint64_t wordBytes =
-      (uint64_t{scoreCount} + thinkingEndCount) * sizeof(uint32_t);
+      (uint64_t{scoreCount} + thinkingEndCount + thinkingStartCount) *
+      sizeof(uint32_t);
   const uint64_t remaining = reader.remaining();
   const uint64_t readoutBytes = remaining >= pixelBytes && remaining - pixelBytes >= wordBytes
       ? remaining - pixelBytes - wordBytes : 0;
@@ -907,10 +925,11 @@ ProtocolResult<ClientMessage> decodeRequest(std::vector<uint8_t> &&payload,
       !reader.skip(pixelBytes) ||
       !reader.words(scoreCount, request.scoreTokens) ||
       !reader.words(thinkingEndCount, thinking.end) ||
+      !reader.words(thinkingStartCount, thinking.start) ||
       !reader.words(readoutBytes / 4, request.readoutPositions) || reader.remaining()) {
     return failure<ClientMessage>(
         requestIssue(IssueCode::InvalidPayloadLength, request.requestId,
-                     "image pixel, score or thinking end payload does not "
+                     "image pixel, score or thinking token payload does not "
                      "match its counts"));
   }
   if (thinking.tokens != kNoThinkingBudget)

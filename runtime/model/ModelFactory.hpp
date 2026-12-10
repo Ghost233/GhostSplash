@@ -49,9 +49,12 @@ using TargetWeights =
 // ExpertStoreOptions, --expert-memory). Other models load as without them.
 // Streamed weights read on `readers`, the engine's one pool of SSD readers,
 // which KV reads share. The target's 16-bit projections load as `weights`
-// says (gguf::float16Planes, --weights).
+// says (gguf::float16Planes, --weights). With tableFileCache, a streamed MLX
+// table reads its scales and biases through the file cache while the host
+// has room for them (SparseRowStoreOptions::fileCache, --ple-file-cache).
 struct ModelLoadOptions final {
   uint64_t streamedTableBytes = 0;
+  bool tableFileCache = false;
   uint64_t expertMemoryBytes = 0;
   uint64_t expertFloorBytes = 0;
   double expertFloorShare = kExpertFloorShare;
@@ -162,6 +165,9 @@ struct RuntimeContext final {
   // The lanes its arenas hold, the most requests it runs at once, as its
   // start chose them (QwenTargetGeometry::lanes).
   uint32_t lanes = ExecutionLimits::defaultLanes;
+  // Whether its context may reach sharded selection, as its start's plan
+  // holds it (QwenTargetGeometry::shardedSelection).
+  bool shardedSelection = true;
 };
 
 // What the step costs a start's decode warmups measure follow
@@ -249,13 +255,17 @@ struct StreamedParts final {
 };
 // The lane state and arenas of `model`'s geometry with `parts` streaming,
 // whatever streams of it as it loaded, of a runtime of `lanes` lanes
-// (QwenTargetGeometry::lanes).
+// (QwenTargetGeometry::lanes), with sharded selection's scratch where
+// `shardedSelection` (ModelMemoryPlan::plannedWithShardedSelection; the
+// engine's plan takes it in later, ModelMemoryPlan::holdShardedSelection), and
+// the buffers the optional features `features` hold set aside (--fast-topk's
+// workspace, a compact draft head's weights).
 [[nodiscard]] ModelMemoryPlan
 plannedRuntimeMemory(const LoadedModel &model,
                      const ops::ExecutionPlans &operators,
                      kv::Format kvFormat, ops::GdnStateFormat stateFormat, StreamedParts parts,
                      uint32_t lanes = ExecutionLimits::defaultLanes,
-                     const OptionalFeatures &features = {});
+                     const OptionalFeatures &features = {}, bool shardedSelection = true);
 [[nodiscard]] inline ModelMemoryPlan plannedRuntimeMemory(
     const LoadedModel &model, const ops::ExecutionPlans &operators, kv::Format format,
     ops::GdnStateFormat stateFormat = ops::GdnStateFormat::Float32, const OptionalFeatures &features = {}) {
@@ -270,7 +280,8 @@ plannedRuntimeMemory(const LoadedModel &model,
                                                    const ops::ExecutionPlans &operators, kv::Format kvFormat,
                                                    ops::GdnStateFormat stateFormat, StreamedParts parts,
                                                    uint32_t lanes = ExecutionLimits::defaultLanes,
-                                                   const OptionalFeatures &features = {});
+                                                   const OptionalFeatures &features = {},
+                                                   bool shardedSelection = true);
 [[nodiscard]] std::unique_ptr<RuntimeModel>
 createRuntime(RuntimeContext context);
 

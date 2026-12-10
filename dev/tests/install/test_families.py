@@ -18,11 +18,13 @@ UNUSABLE = {
     "Qwen3.8-27B": {
         "--expert-memory",
         "--ple-memory",
+        "--ple-file-cache",
         "--sparse-kv-memory",
         "--loop-adapter",
     },
     "Qwen3.6-35B-A3B": {
         "--ple-memory",
+        "--ple-file-cache",
         "--sparse-kv-memory",
         "--disable-ane",
         "--recalibrate-ane",
@@ -30,6 +32,7 @@ UNUSABLE = {
     },
     "Qwen3.5-122B-A10B": {
         "--ple-memory",
+        "--ple-file-cache",
         "--sparse-kv-memory",
         "--disable-ane",
         "--recalibrate-ane",
@@ -42,29 +45,27 @@ UNUSABLE = {
         "--state-format",
         "--cached-states",
         "--ple-memory",
+        "--ple-file-cache",
         "--sparse-kv-memory",
         "--disable-ane",
         "--recalibrate-ane",
         "--max-image-pixels",
         "--reasoning-effort",
         "--default-reasoning-effort",
-        "--thinking-token-budget",
-        "--thinking-end-text",
         "--strict-thinking",
         "--loop-adapter",
     },
     # Its effort reaches its template, which tells the model, but the model
-    # opens its reasoning itself, which no thinking budget caps; it has no
-    # recurrent state.
+    # opens its reasoning itself, which a thinking budget caps from its
+    # opening tokens; it has no recurrent state.
     "Inkling-2-Mini": {
         "--state-format",
         "--cached-states",
         "--ple-memory",
+        "--ple-file-cache",
         "--sparse-kv-memory",
         "--disable-ane",
         "--recalibrate-ane",
-        "--thinking-token-budget",
-        "--thinking-end-text",
         "--strict-thinking",
         "--loop-adapter",
     },
@@ -137,6 +138,17 @@ class OptionReportTests(unittest.TestCase):
                 for name in UNUSABLE
             },
         )
+        # The drafts each family named before its own, which the app offers
+        # an installation of the update from.
+        self.assertEqual(
+            {name: family["former_drafts"] for name, family in report.items()},
+            {
+                name: ["RadixArk/Qwen4-35B-A3B-Dflash2"]
+                if name == "Qwen4-35B-A3B"
+                else []
+                for name in UNUSABLE
+            },
+        )
         # Each family's default --activations, which the app's menu names.
         self.assertEqual(
             {name: family["activations"] for name, family in report.items()},
@@ -144,6 +156,18 @@ class OptionReportTests(unittest.TestCase):
                 name: "bf16" if name in {"Inkling-2-Mini", "Qwen4-35B-A3B"} else "auto"
                 for name in UNUSABLE
             },
+        )
+        # The app offers the KV formats supported by each family's kernels.
+        element = {"int8", "bf16"}
+        dense = element | {"q4h", "q4_0", "q4_0_unrotated"}
+        formats = dict.fromkeys(UNUSABLE, dense)
+        for name in ("Flint", "Inkling-2-Mini", "Julia-1", "Laya"):
+            formats[name] = element
+        formats["Qwen3.8-Flash-Next"] = element | {"q4h"}
+        formats["Qwen4-35B-A3B"] = element | {"nvfp4"}
+        self.assertEqual(
+            {name: set(family["kv_formats"]) for name, family in report.items()},
+            formats,
         )
         # The sampling a request gets unless it names its own, which the
         # app's sampling fields show.
@@ -154,6 +178,10 @@ class OptionReportTests(unittest.TestCase):
         self.assertEqual(
             report["Qwen3.6-35B-A3B"]["sampling"],
             {"temperature": 1.0, "top_p": 0.95, "top_k": 20},
+        )
+        self.assertEqual(
+            report["Qwen3.5-122B-A10B"]["sampling"],
+            {"temperature": 0.6, "top_p": 0.95, "top_k": 20},
         )
         # --max-context takes at most the most context any family serves.
         self.assertEqual(

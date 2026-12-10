@@ -16,9 +16,11 @@ from dataclasses import dataclass, fields
 from enum import IntEnum, IntFlag
 from typing import TypeAlias
 
-# Version 17 includes dimensioned image spans, GhostSplash's scoring and prefill,
-# a start's reuse end and a request error's capacity limit.
-PROTOCOL_VERSION = 17
+# Version 19 includes dimensioned image spans, GhostSplash's scoring, prefill
+# and inline readouts, a start's reuse end, a request error's capacity limit,
+# and the thinking start tokens a self-opening budget names. Upstream 1.8.0
+# alone is version 18, whose request layout cannot carry the readouts.
+PROTOCOL_VERSION = 19
 # A frame is its header, the magic, the protocol version, the frame type and
 # the payload length, then the payload.
 FRAME_HEADER_BYTES = 16
@@ -28,9 +30,12 @@ STATUS_SCHEMA_VERSION = 8
 # final-position logit per requested token, in request order.
 MIN_SCORE_TOKENS = 2
 MAX_SCORE_TOKENS = 255
+# Inline readouts score at most this many prompt positions per request.
 MAX_READOUTS = 64
-# A thinking budget's end holds 1 to this many tokens.
+# A thinking budget's end holds 1 to this many tokens, and its start, where
+# the model opens the reasoning itself, at most MAX_THINKING_START_TOKENS.
 MAX_THINKING_END_TOKENS = 64
+MAX_THINKING_START_TOKENS = 8
 # Patches per image, the most the vision encoder takes; the server's pixel
 # cap may allow fewer.
 MAX_IMAGE_PATCHES = 16384
@@ -55,7 +60,7 @@ _MAGIC = b"SPLH"
 _HEADER = struct.Struct("<4sHHQ")
 # Replay can update the integer deadlines without decoding sampling floats.
 _REQUEST_HEAD = struct.Struct("<QBBQQ")
-_REQUEST = struct.Struct(_REQUEST_HEAD.format + "IIIffIffffQIIIQQIIII")
+_REQUEST = struct.Struct(_REQUEST_HEAD.format + "IIIffIffffQIIIQQIIIII")
 _IMAGE_SPAN = struct.Struct("<IIIIIIQQ")
 # Cancel and Stop: one request id.
 _REQUEST_END = struct.Struct("<Q")
@@ -87,7 +92,7 @@ assert (
     and sys.byteorder == "little"
 )
 assert _HEADER.size == FRAME_HEADER_BYTES
-assert _REQUEST.size == 118
+assert _REQUEST.size == 122
 assert _IMAGE_SPAN.size == 40
 assert _READY.size == 21
 assert _START.size == 27
@@ -227,6 +232,12 @@ class RequestFlag(IntFlag):
     # ends only at the thinking budget's close or also_ends. Only
     # unconstrained generation with a thinking budget can carry it.
     STRICT_THINKING = 1 << 2
+    # The model opens its thinking again after text (ChatFormat's
+    # reasoning_returns): its thinking budget counts every block it opens
+    # with the budget's start. Without it, only the block the output begins
+    # in or with. Only a request whose thinking budget has a start can carry
+    # it.
+    THINKING_RETURNS = 1 << 7
 
 
 # A request with any other bit set is a request error.
@@ -238,6 +249,7 @@ _REQUEST_FLAG_BITS = int(
     | RequestFlag.DECISION_NOUL_TYPE
     | RequestFlag.INLINE_READOUTS
     | RequestFlag.STRICT_THINKING
+    | RequestFlag.THINKING_RETURNS
 )
 
 
@@ -290,15 +302,22 @@ class ImageSpan:
 
 @dataclass(slots=True, frozen=True)
 class ThinkingBudget:
-    """A request that generates inside a thinking block may select at most
-    `tokens` thinking tokens; the engine then selects the `end` tokens in
-    order, the last of which closes the block. Thinking also ends where the
-    request selects that close or `also_ends` first, such as a tool call's
-    opening that follows thinking directly; no other end token is either."""
+    """A request whose thinking a budget caps may select at most `tokens`
+    thinking tokens; the engine then selects the `end` tokens in order, the
+    last of which closes the block. Thinking also ends where the request
+    selects that close or `also_ends` first, such as a tool call's opening
+    that follows thinking directly; no other end token is either. `start`,
+    where not empty, is the tokens the model opens its reasoning with itself:
+    the output thinks under the budget from the last of them, or from its
+    start where the prompt ends with that token, and the budget ends with the
+    block, as its output opens no other (RequestFlag.THINKING_RETURNS), or
+    counts the thinking of every block the output opens together; once it
+    has run out, the model opens no other block."""
 
     tokens: int
     end: tuple[int, ...]
     also_ends: int
+    start: tuple[int, ...] = ()
 
 
 # The request frame's thinking budget tokens without one.
@@ -322,7 +341,7 @@ class RequestFrame:
     image_pixels: bytes
     # Option token ids for score-only requests; empty means ordinary
     # generation. Score tokens serialize after the image pixel bytes, and a
-    # thinking budget's end tokens after them.
+    # thinking budget's end tokens and start tokens after them.
     score_tokens: tuple[int, ...]
     # Trailing prompt tokens of the chat template's generation prompt; zero
     # when unknown. It must leave at least one prompt token.
@@ -994,16 +1013,23 @@ def _validated_request(
         _fail_request(IssueCode.INVALID_SAMPLING, str(error), request_id)
     thinking = request.thinking_budget
     end = array.array("I")
+    start = array.array("I")
     if thinking is not None:
         try:
             if scores:
                 raise ValueError("score requests take no thinking budget")
             _integer(thinking.tokens, 0, _NO_THINKING_BUDGET - 1, "thinking budget")
             end = _words(thinking.end, "thinking end tokens")
+            start = _words(thinking.start, "thinking start tokens")
             also_ends = _u32(thinking.also_ends, "thinking end token")
             if not 1 <= len(end) <= MAX_THINKING_END_TOKENS:
                 raise ValueError(
                     f"thinking end token count must be in [1, {MAX_THINKING_END_TOKENS}]"
+                )
+            if len(start) > MAX_THINKING_START_TOKENS:
+                raise ValueError(
+                    "thinking start token count must be at most "
+                    f"{MAX_THINKING_START_TOKENS}"
                 )
             # Thinking ends where its end does, and nowhere inside it.
             if end[-1] in end[:-1] or also_ends in end[:-1]:
@@ -1034,12 +1060,19 @@ def _validated_request(
             "only unconstrained generation with a thinking budget can think strictly",
             request_id,
         )
+    # Thinking opens again where the budget's start does.
+    if flags & RequestFlag.THINKING_RETURNS and not start:
+        _fail_request(
+            IssueCode.INVALID_COUNT,
+            "only a thinking budget with a start can open thinking again",
+            request_id,
+        )
     try:
         _u64(request.seed, "seed")
         _integer(request.cache_salt, 0, (1 << 128) - 1, "cache salt")
     except ValueError as error:
         _fail_request(IssueCode.INTEGER_OVERFLOW, str(error), request_id)
-    return prompt, scores, sampling, end, readouts
+    return prompt, scores, sampling, end, start, readouts
 
 
 def _mask_payload(values):
@@ -1062,13 +1095,14 @@ def _frame(frame_type: FrameType, payload_bytes: int) -> bytearray:
 def _request_frame(request: RequestFrame) -> bytearray:
     """The whole request frame, header included, in one buffer that each part
     is copied into once: image pixels run to hundreds of MiB."""
-    prompt, scores, sampling, end, readouts = _validated_request(request)
+    prompt, scores, sampling, end, start, readouts = _validated_request(request)
     prompt_offset = FRAME_HEADER_BYTES + _REQUEST.size
     spans_offset = prompt_offset + 4 * len(prompt)
     pixels_offset = spans_offset + _IMAGE_SPAN.size * len(request.image_spans)
     scores_offset = pixels_offset + len(request.image_pixels)
     end_offset = scores_offset + 4 * len(scores)
-    readouts_offset = end_offset + 4 * len(end)
+    start_offset = end_offset + 4 * len(end)
+    readouts_offset = start_offset + 4 * len(start)
     payload_bytes = readouts_offset + 4 * len(readouts) - FRAME_HEADER_BYTES
     if issue := _payload_length_issue(FrameType.REQUEST, payload_bytes):
         _fail_request(issue.code, issue.message, request.request_id)
@@ -1101,6 +1135,7 @@ def _request_frame(request: RequestFrame) -> bytearray:
             )
         ),
         request.head_tokens,
+        len(start),
     )
     for index, span in enumerate(request.image_spans):
         _IMAGE_SPAN.pack_into(
@@ -1120,7 +1155,8 @@ def _request_frame(request: RequestFrame) -> bytearray:
         view[prompt_offset:spans_offset] = memoryview(prompt).cast("B")
         view[pixels_offset:scores_offset] = request.image_pixels
         view[scores_offset:end_offset] = memoryview(scores).cast("B")
-        view[end_offset:readouts_offset] = memoryview(end).cast("B")
+        view[end_offset:start_offset] = memoryview(end).cast("B")
+        view[start_offset:readouts_offset] = memoryview(start).cast("B")
         view[readouts_offset:] = memoryview(readouts).cast("B")
     return frame
 

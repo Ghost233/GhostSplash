@@ -394,8 +394,12 @@ inline void splash_paged_attention_tile(
     SplashAttentionTree tree, uint thread_index, threadgroup bfloat *stage) {
   constexpr ushort M = RowsPerTile * QueryHeadsPerKVHead;
   constexpr bool Blocked4 = is_same<CacheElement, SplashQ4Block>::value;
-  constexpr bool Quantized = !is_same<CacheElement, bfloat>::value && !Blocked4;
   constexpr bool Packed4 = is_same<CacheElement, uchar>::value;
+  // The page loop reads a format of one element a dimension, or a packed one
+  // through its codec (kv_codec.h): q4h's adjacent nibbles and Q4_0's blocks.
+  static_assert(splash_kv_element_per_dimension<CacheElement>() || Packed4 || Blocked4,
+                "the page loop reads one element a dimension or a packed format");
+  constexpr bool Quantized = SplashKvFormat<CacheElement>::TokenScales;
   constexpr ushort N = SplashKvPageTokens;
   constexpr ushort D = HeadDim;
   constexpr bool TokenMajorV = Packed4 || Blocked4;

@@ -10,6 +10,7 @@
 #include "metal/abi/PagedAttention.h"
 #include "metal/abi/Vision.h"
 #include "ops/MoE.hpp"
+#include "ops/PagedAttention.hpp"
 
 #import <Foundation/Foundation.h>
 
@@ -808,7 +809,7 @@ DFlashDraftLayout readDraftLayout(NSDictionary *draft, const QwenTargetDimension
                   {"rms_norm_eps", SPLASH_RMS_EPSILON}});
   // Its attention heads, a pair the kernels are built for (draftLayout
   // refuses another), and whether its block rows attend causally
-  // (is_causal): RadixArk's Qwen4-35B-A3B draft's do, the incoai drafts'
+  // (is_causal): Qwen4-35B-A3B's drafts' do, the other families' drafts'
   // see the whole block.
   const DraftAttentionHeads heads{
       .query = requireWhole(draft[@"num_attention_heads"], "draft config num_attention_heads"),
@@ -1273,6 +1274,17 @@ ModelDescriptor withLoopAdapter(ModelDescriptor model, const std::filesystem::pa
   }
 }
 
+static kv::Formats supportedKvFormats(const auto &layout) noexcept {
+  constexpr kv::Formats localFormats = kv::formatBit(kv::Format::Int4Hadamard) |
+      kv::formatBit(kv::Format::Q4_0Hadamard) | kv::formatBit(kv::Format::Q4_0Unrotated);
+  return layout.kvFormats | (ops::PagedAttention::compiledKvFormats(layout.attentionQueryHeads, layout.kvLayout()) &
+                             localFormats);
+}
+
+kv::Formats ModelDescriptor::kvFormats() const noexcept {
+  return std::visit([](const auto &layout) { return supportedKvFormats(layout); }, target);
+}
+
 std::vector<FamilyFacts> familyFacts() {
   std::vector<FamilyFacts> facts;
   forEachFamily([&](const auto &layout) {
@@ -1285,17 +1297,32 @@ std::vector<FamilyFacts> familyFacts() {
                      .denseFfn = layout.ffnKind == QwenFfnKind::Dense,
                      .contextTokens = layout.nativeContextTokens,
                      .maximumContextTokens = layout.maximumContextTokens(),
-                     .activations = layout.activations == ops::Int8Activations::On ? "auto" : "bf16"});
+                     .activations = layout.activations == ops::Int8Activations::On ? "auto" : "bf16",
+                     .kvFormats = supportedKvFormats(layout)});
   });
   const auto compact = Qwen3_5_4BLayout{}.nativeContextTokens;
+  const kv::Formats compactFormats = supportedKvFormats(Qwen3_5_4BLayout{});
   facts.push_back({.family = "Kev-4B", .recurrentState = true, .denseFfn = true,
-                   .contextTokens = compact, .maximumContextTokens = compact});
+                    .contextTokens = compact, .maximumContextTokens = compact, .kvFormats = compactFormats});
   for (const std::string_view family : {"D3-lite", "D3-mini", "H2O-Lightning-4B", "PPLX-Decider-Flash", "Lodestar-AutoThink"})
     facts.push_back({.family = family, .recurrentState = true, .denseFfn = true,
-                     .contextTokens = compact, .maximumContextTokens = compact});
+                      .contextTokens = compact, .maximumContextTokens = compact, .kvFormats = compactFormats});
   for (const std::string_view family : {"Julia-1", "Laya"})
     facts.push_back({.family = family, .denseFfn = true, .contextTokens = 8192, .maximumContextTokens = 8192});
   return facts;
+}
+
+std::optional<std::string> kvFormatRefusal(const ModelDescriptor &model, kv::Format format) {
+  if (model.kvFormats() & kv::formatBit(format)) return std::nullopt;
+  // The families trained with it, beside the formats every family takes.
+  std::string trained;
+  forEachFamily([&](const auto &family) {
+    if (family.kvFormats & ~kv::kElementFormats & kv::formatBit(format))
+      trained += (trained.empty() ? "" : " and ") + std::string(family.family);
+  });
+  return "--kv-format " + std::string(kv::formatName(format)) +
+         (trained.empty() ? " is unavailable for this attention layout" : " is the KV format " + trained + " was trained with") +
+         "; " + std::string(model.family()) + " takes " + kv::formatChoices(model.kvFormats());
 }
 
 ModelDescriptor inspectModelRoot(const std::filesystem::path &root) {

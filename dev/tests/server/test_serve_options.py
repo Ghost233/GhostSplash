@@ -121,11 +121,12 @@ OPTIONS = {
         {
             "int8": "int8",
             "bf16": "bf16",
+            "nvfp4": "nvfp4",
             "q4h": "q4h",
             "q4_0": "q4_0",
             "q4_0_unrotated": "q4_0_unrotated",
         },
-        ("fp16",),
+        ("fp16", "fp4"),
     ),
     "--thinking-token-budget": values(
         "--thinking-token-budget", {"0": 0, "4096": 4096}, ("-1", "1.5", "many")
@@ -287,6 +288,9 @@ OPTIONS = {
             "0.75G": 768 * 1024**2,
         },
         ("0", "bad", "-2G", ".5G"),
+    ),
+    "--ple-file-cache": values(
+        "--ple-file-cache", {"off": "off", "on": "on"}, ("", "auto", "ON", "true")
     ),
     "--expert-memory": values(
         "--expert-memory",

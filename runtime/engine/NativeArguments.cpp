@@ -148,13 +148,9 @@ NativeArguments parseNativeArguments(int argc, const char *const *argv) {
     const std::string_view option(argv[next]);
     const std::string_view value(next + 1 < argc ? argv[next + 1] : "");
     if (option == "--kv-format") {
-      if (value != "int8" && value != "bf16" && value != "q4h" &&
-          value != "q4_0" && value != "q4_0_unrotated")
-        throw UsageError("--kv-format requires int8, bf16, q4h, q4_0 or q4_0_unrotated");
-      result.kvFormat = value == "int8" ? kv::Format::Int8
-          : value == "q4h" ? kv::Format::Int4Hadamard
-          : value == "q4_0" ? kv::Format::Q4_0Hadamard
-          : value == "q4_0_unrotated" ? kv::Format::Q4_0Unrotated : kv::Format::BFloat16;
+      const std::optional<kv::Format> format = kv::parseFormat(value);
+      if (!format) throw UsageError("--kv-format requires " + kv::formatChoices());
+      result.kvFormat = *format;
     } else if (option == "--experimental-quantized-ffn") {
       result.ffnLoading.mode = parseSwitch(option, value)
           ? model::FfnWeightMode::Quantized : model::FfnWeightMode::FullFp16;
@@ -195,6 +191,10 @@ NativeArguments parseNativeArguments(int argc, const char *const *argv) {
       result.preventIdleSleep = value == "prevent";
     } else if (option == "--ple-memory") {
       result.pleMemory = parseStreamedSetting(option, value);
+    } else if (option == "--ple-file-cache") {
+      if (value != "on" && value != "off")
+        throw UsageError("--ple-file-cache requires on or off");
+      result.pleFileCache = value == "on";
     } else if (option == "--expert-memory") {
       result.expertMemory = parseStreamedSetting(option, value);
     } else if (option == "--sparse-kv-memory") {

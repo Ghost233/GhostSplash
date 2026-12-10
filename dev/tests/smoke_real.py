@@ -207,20 +207,19 @@ def validate_status(status: dict, kv_format: str | None = None) -> None:
     identity = status.get("identity", {})
     kv = kv_identity(identity)
     actual = kv.get("format")
-    require(
-        actual in ("int8", "bf16", "q4h", "q4_0", "q4_0_unrotated"), "unknown KV format"
-    )
+    # Each format's quantization and scale type, as /status names them.
+    formats = {
+        "int8": ("symmetric_int8", "float32"),
+        "bf16": ("none", "none"),
+        "nvfp4": ("e2m1_block16", "float8_e4m3"),
+        "q4h": ("symmetric_int4_hadamard", "float32"),
+        "q4_0": ("ggml_q4_0", "float16_group32"),
+        "q4_0_unrotated": ("ggml_q4_0", "float16_group32"),
+    }
+    require(actual in formats, "unknown KV format")
     if kv_format is not None:
         require(actual == kv_format, "runtime KV format differs from requested format")
-    quantization, scale_type = (
-        ("symmetric_int8", "float32")
-        if actual == "int8"
-        else ("symmetric_int4_hadamard", "float32")
-        if actual == "q4h"
-        else ("ggml_q4_0", "float16_group32")
-        if actual in ("q4_0", "q4_0_unrotated")
-        else ("none", "none")
-    )
+    quantization, scale_type = formats[actual]
     require(kv.get("quantization") == quantization, "wrong KV quantization")
     require(kv.get("scale_type") == scale_type, "wrong KV scale type")
     if actual in ("q4_0", "q4_0_unrotated"):
@@ -869,7 +868,8 @@ def run(port: int, model: str) -> None:
     if switch:
         run_thinking_budget_under_grammar(port, model, schema)
     else:
-        # A budget caps only thinking the generation prompt opened.
+        # The check needs reasoning at every budget, which a model that
+        # opens its reasoning itself may leave out.
         print(
             "thinking budget under a grammar: skipped, the model opens its "
             "reasoning itself",
@@ -1840,7 +1840,7 @@ def add_server_arguments(parser):
     parser.add_argument("--max-image-pixels", type=int)
     parser.add_argument(
         "--kv-format",
-        choices=("int8", "bf16", "q4h", "q4_0", "q4_0_unrotated"),
+        choices=("int8", "bf16", "nvfp4", "q4h", "q4_0", "q4_0_unrotated"),
         default="int8",
     )
     parser.add_argument(

@@ -148,7 +148,8 @@ void printUsage(std::string_view executable) {
       "usage: " + command +
       " serve-native MODEL_DIRECTORY"
       " MAX_CONTEXT|auto MAX_MEMORY_BYTES|auto [MAX_CACHE_DISK_BYTES]"
-      " [--kv-format int8|bf16|q4h|q4_0|q4_0_unrotated] [--state-format fp32|bf16] [--cached-states int8|exact] [--decode-share SHARE]"
+      " [--kv-format int8|bf16|nvfp4|q4h|q4_0|q4_0_unrotated] [--state-format fp32|bf16]"
+      " [--cached-states int8|exact] [--decode-share SHARE]"
       " [--max-image-patches PATCHES] [--persistent-cache on|off] [--cache-dir DIRECTORY]"
       " [--max-cache-disk-writes BYTES] [--cache-history-spacing TOKENS]"
       " [--experimental-quantized-ffn on|off]"
@@ -160,7 +161,7 @@ void printUsage(std::string_view executable) {
       " [--compact-draft-head on|off] [--compact-draft-ranking FILE]"
       " [--compact-draft-capacity ROWS] [--fast-topk on|off]"
       " [--activations auto|bf16|q4h] [--weights original|auto] [--relaunch-context TOKENS]"
-      " [--ple-memory BYTES|auto|off]"
+      " [--ple-memory BYTES|auto|off] [--ple-file-cache on|off]"
       " [--expert-memory BYTES|auto|off] [--sparse-kv-memory BYTES|auto]"
       " [--kv-spill always] [--verify-rows auto|all]"
       " [--max-concurrent-requests REQUESTS]");
@@ -247,6 +248,7 @@ bootstrapConfig(const engine::NativeArguments &arguments) {
   config.resources.aneFfn.recalibrate = arguments.recalibrateAne;
   config.resources.relaunchContext = arguments.relaunchContext;
   config.resources.pleMemory = arguments.pleMemory;
+  config.resources.pleFileCache = arguments.pleFileCache;
   config.resources.expertMemory = arguments.expertMemory;
   config.resources.sparseKvMemory = arguments.sparseKvMemory;
   config.resources.kvSpillAlways = arguments.kvSpillAlways;
@@ -489,7 +491,11 @@ int printFamilies(int argc) {
             .field("dense_ffn", facts.denseFfn)
             .field("context_tokens", facts.contextTokens)
             .field("max_context_tokens", facts.maximumContextTokens)
-            .field("activations", facts.activations);
+            .field("activations", facts.activations)
+            .array("kv_formats", [&] {
+              for (const kv::FormatFacts &format : kv::kFormatFacts)
+                if (facts.kvFormats & kv::formatBit(format.format)) w.value(format.name);
+            });
       });
   });
   std::printf("%s\n", w.str().c_str());

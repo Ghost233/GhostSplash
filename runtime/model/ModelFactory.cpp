@@ -132,6 +132,7 @@ TargetWeights loadTarget(metal::MetalBackend &backend, WeightImages &images, con
         SparseRowStoreOptions table = streamedTableRows(layout);
         table.cacheBytes = options.streamedTableBytes;
         table.readers = options.readers;
+        table.fileCache = options.tableFileCache;
         switch (descriptor.targetSource) {
         case TargetSource::Safetensors: {
           if constexpr (std::remove_cvref_t<decltype(layout)>::loadsSafetensors) {

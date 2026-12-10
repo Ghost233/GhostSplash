@@ -24,9 +24,12 @@ namespace splash::ops {
 
 // A layout's KV format, as the kernels' names hold it.
 inline std::string kernelFormat(kv::Layout layout) {
-  if (kv::isQ4_0(layout.format)) return "q4_0";
-  if (layout.format == kv::Format::Int4Hadamard) return "q4h";
-  return layout.format == kv::Format::BFloat16 ? "bf16" : "q8";
+  // Every format names its kernels in its row (PagedKv.hpp FormatFacts): q8,
+  // bf16, nvfp4, q4h, and q4_0 for both of its rotations (q4_0h is a
+  // projection's, PagedAttention::projectionFormat).
+  const kv::FormatFacts *facts = kv::formatFacts(layout.format);
+  if (!facts) throw std::invalid_argument("invalid KV format");
+  return std::string(facts->kernelPrefix);
 }
 
 // The workspace of `rows` fused rows' partials and statistics.

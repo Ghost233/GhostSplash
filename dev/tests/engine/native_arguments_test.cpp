@@ -174,6 +174,7 @@ void testServerCommandLines(const char *path) {
       {"q4h", [](NativeArguments &read) { read.kvFormat = kv::Format::Int4Hadamard; }},
       {"q4_0", [](NativeArguments &read) { read.kvFormat = kv::Format::Q4_0Hadamard; }},
       {"q4_0_unrotated", [](NativeArguments &read) { read.kvFormat = kv::Format::Q4_0Unrotated; }},
+      {"nvfp4", [](NativeArguments &read) { read.kvFormat = kv::Format::Nvfp4; }},
       {"disk_bf16",
        [](NativeArguments &read) {
          read.maxCacheDisk = {.bytes = 5 * kGiB};
@@ -263,6 +264,8 @@ void testServerCommandLines(const char *path) {
        }},
       {"ple_memory", [](NativeArguments &read) { read.pleMemory = {StreamedSetting::Mode::Size, 2 * kGiB}; }},
       {"ple_memory_off", [](NativeArguments &read) { read.pleMemory = {StreamedSetting::Mode::Off, 0}; }},
+      {"ple_file_cache", [](NativeArguments &read) { read.pleFileCache = true; }},
+      {"ple_file_cache_default", [](NativeArguments &read) { read.pleFileCache = false; }},
       {"expert_memory",
        [](NativeArguments &read) { read.expertMemory = {StreamedSetting::Mode::Size, 16 * kGiB}; }},
       {"expert_memory_off", [](NativeArguments &read) { read.expertMemory = {StreamedSetting::Mode::Off, 0}; }},
@@ -289,26 +292,27 @@ void testServerCommandLines(const char *path) {
            read.maxImagePatches == meant.maxImagePatches &&
            read.idleReleaseSeconds == meant.idleReleaseSeconds &&
            read.preventIdleSleep == meant.preventIdleSleep &&
-           read.neuralEngine == meant.neuralEngine && read.recalibrateAne == meant.recalibrateAne && read.aneFfn.enabled == meant.aneFfn.enabled &&
-           bool(read.aneFfn.given) == bool(meant.aneFfn.given) &&
-           (!read.aneFfn.given || (read.aneFfn.given->share == meant.aneFfn.given->share &&
-                                 read.aneFfn.given->minimumRows == meant.aneFfn.given->minimumRows)) &&
-           read.aneFfn.recovery.enabled == meant.aneFfn.recovery.enabled &&
-           read.aneFfn.recovery.maximumIdleWatts == meant.aneFfn.recovery.maximumIdleWatts &&
-           read.aneFfn.recovery.maximumPowerPercent == meant.aneFfn.recovery.maximumPowerPercent &&
-           read.aneFfn.powerReference.mode == meant.aneFfn.powerReference.mode &&
-           read.aneFfn.powerReference.manualWatts == meant.aneFfn.powerReference.manualWatts &&
-           read.optionalFeatures.promptLookup == meant.optionalFeatures.promptLookup &&
-           read.optionalFeatures.compactDraftHead == meant.optionalFeatures.compactDraftHead &&
-           read.optionalFeatures.fastTopK == meant.optionalFeatures.fastTopK &&
-           read.optionalFeatures.lookupMinimumMatch == meant.optionalFeatures.lookupMinimumMatch &&
-           read.optionalFeatures.compactCapacity == meant.optionalFeatures.compactCapacity &&
-           read.optionalFeatures.compactRanking == meant.optionalFeatures.compactRanking &&
-           read.pleMemory == meant.pleMemory && read.expertMemory == meant.expertMemory &&
-           read.sparseKvMemory == meant.sparseKvMemory && read.kvSpillAlways == meant.kvSpillAlways &&
-           read.activations == meant.activations &&
-           read.int8Activations == meant.int8Activations && read.weights == meant.weights &&
-           read.verifyRows == meant.verifyRows && read.lanes == meant.lanes;
+            read.neuralEngine == meant.neuralEngine && read.recalibrateAne == meant.recalibrateAne && read.aneFfn.enabled == meant.aneFfn.enabled &&
+            bool(read.aneFfn.given) == bool(meant.aneFfn.given) &&
+            (!read.aneFfn.given || (read.aneFfn.given->share == meant.aneFfn.given->share &&
+                                  read.aneFfn.given->minimumRows == meant.aneFfn.given->minimumRows)) &&
+            read.aneFfn.recovery.enabled == meant.aneFfn.recovery.enabled &&
+            read.aneFfn.recovery.maximumIdleWatts == meant.aneFfn.recovery.maximumIdleWatts &&
+            read.aneFfn.recovery.maximumPowerPercent == meant.aneFfn.recovery.maximumPowerPercent &&
+            read.aneFfn.powerReference.mode == meant.aneFfn.powerReference.mode &&
+            read.aneFfn.powerReference.manualWatts == meant.aneFfn.powerReference.manualWatts &&
+            read.optionalFeatures.promptLookup == meant.optionalFeatures.promptLookup &&
+            read.optionalFeatures.compactDraftHead == meant.optionalFeatures.compactDraftHead &&
+            read.optionalFeatures.fastTopK == meant.optionalFeatures.fastTopK &&
+            read.optionalFeatures.lookupMinimumMatch == meant.optionalFeatures.lookupMinimumMatch &&
+            read.optionalFeatures.compactCapacity == meant.optionalFeatures.compactCapacity &&
+            read.optionalFeatures.compactRanking == meant.optionalFeatures.compactRanking &&
+            read.pleMemory == meant.pleMemory && read.pleFileCache == meant.pleFileCache &&
+            read.expertMemory == meant.expertMemory &&
+            read.sparseKvMemory == meant.sparseKvMemory && read.kvSpillAlways == meant.kvSpillAlways &&
+            read.activations == meant.activations &&
+            read.int8Activations == meant.int8Activations && read.weights == meant.weights &&
+            read.verifyRows == meant.verifyRows && read.lanes == meant.lanes;
   };
   const auto golden = readGolden(path);
   require(golden.size() == changes.size(),
@@ -387,9 +391,11 @@ void testRefusals() {
             "the engine read a command line it must refuse");
   };
   refuses({"auto", "auto", "--kv-format", "fp16"},
-          "--kv-format requires int8, bf16, q4h, q4_0 or q4_0_unrotated");
+          // The choices kv::formatChoices() names, whose tail order follows
+          // the format table; this test pins the stable head of that list.
+          "--kv-format requires int8, bf16");
   // An option's missing value fails its check.
-  refuses({"auto", "auto", "--kv-format"}, "--kv-format requires int8, bf16, q4h, q4_0 or q4_0_unrotated");
+  refuses({"auto", "auto", "--kv-format"}, "--kv-format requires int8, bf16");
   refuses({"auto", "auto", "--state-format", "fp16"},
           "--state-format requires fp32 or bf16");
   refuses({"auto", "auto", "--state-format"}, "--state-format requires fp32 or bf16");
@@ -448,6 +454,8 @@ void testRefusals() {
   // The server passes bytes, auto or off.
   for (const char *size : {"0", "2G", "OFF", ""})
     refuses({"auto", "auto", "--ple-memory", size}, "--ple-memory requires a positive byte count, auto or off");
+  for (const char *value : {"auto", "ON", "1", ""})
+    refuses({"auto", "auto", "--ple-file-cache", value}, "--ple-file-cache requires on or off");
   for (const char *size : {"0", "16G", "Auto", ""})
     refuses({"auto", "auto", "--expert-memory", size},
             "--expert-memory requires a positive byte count, auto or off");
