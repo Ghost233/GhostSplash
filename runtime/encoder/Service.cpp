@@ -18,6 +18,7 @@
 #include <iostream>
 #include <map>
 #include <mutex>
+#include <numeric>
 #include <sstream>
 #include <thread>
 #include <unordered_set>
@@ -33,6 +34,8 @@ uint64_t micros() { return static_cast<uint64_t>(awakeMilliseconds() * 1000.0); 
 struct Pending {
   protocol::RequestFrame request;
   uint64_t submitted = 0;
+  uint32_t nextImage = 0;
+  std::vector<uint8_t> pixels{};
 };
 struct ActiveRequest {
   size_t promptTokens = 0;
@@ -67,8 +70,10 @@ int serveEncoder(int argc, char **argv, const std::filesystem::path &metallib, s
   }
   if (!context || !maximum) throw std::invalid_argument("invalid encoder context or memory limit");
   protocol::ProtocolLimits limits; limits.maxPromptTokens = context;
+  if constexpr (d3) limits.imagePatchPixels = ops::kQwen4BVision.patchSize;
   std::mutex mutex, outputMutex; std::condition_variable ready;
   std::deque<Pending> queue;
+  std::map<uint64_t, Pending> waitingForPixels;
   std::map<uint64_t, ActiveRequest> pending;
   std::unordered_set<uint64_t> cancelled;
   std::atomic<bool> failed{false}, loaded{false};
@@ -231,7 +236,7 @@ int serveEncoder(int argc, char **argv, const std::filesystem::path &metallib, s
               throw std::invalid_argument("inline readouts require a PPLX encoder");
             input.readoutPositions = r.readoutPositions;
             input.images = r.imageSpans;
-            input.pixels = r.imagePixels;
+            input.pixels = item.pixels;
             model.validate(input); inputs.push_back(input); selectedRequests.push_back(i);
           } catch (const std::invalid_argument &e) { error(r.requestId, e.what()); retire(r.requestId); }
         }
@@ -295,7 +300,15 @@ int serveEncoder(int argc, char **argv, const std::filesystem::path &metallib, s
       if (!step.frame) continue;
       auto decoded = protocol::decodeFrame(std::move(*step.frame), limits);
       if (!decoded) {
-        if (decoded.issue->failureClass == protocol::FailureClass::RequestError) { error(decoded.issue->requestId, decoded.issue->message); continue; }
+        if (decoded.issue->failureClass == protocol::FailureClass::RequestError) {
+          const uint64_t id = decoded.issue->requestId;
+          {
+            std::lock_guard lock(mutex);
+            if (waitingForPixels.erase(id)) { pending.erase(id); --active; }
+          }
+          error(id, decoded.issue->message);
+          continue;
+        }
         throw std::runtime_error(decoded.issue->describe());
       }
       std::visit([&](auto &&message) {
@@ -303,14 +316,48 @@ int serveEncoder(int argc, char **argv, const std::filesystem::path &metallib, s
         if constexpr (std::is_same_v<T, protocol::RequestFrame>) {
           std::lock_guard lock(mutex);
           if (!loaded || pending.size() >= 4 || pending.contains(message.requestId)) { error(message.requestId, "encoder is not ready, full, or request id is repeated"); return; }
-          pending.emplace(message.requestId, ActiveRequest{message.promptTokens.size()}); ++active;
-          queue.push_back({std::move(message), micros()}); ready.notify_one();
+          const uint64_t id = message.requestId;
+          const size_t images = message.imageSpans.size();
+          if (images && !vision) { error(id, "encoder does not accept images"); return; }
+          pending.emplace(id, ActiveRequest{message.promptTokens.size()}); ++active;
+          if (images) {
+            waitingForPixels.emplace(id, Pending{std::move(message), micros()});
+            std::vector<uint32_t> spans(images);
+            std::iota(spans.begin(), spans.end(), 0);
+            send(protocol::PixelsRequestEvent{id, std::move(spans)});
+          } else {
+            queue.push_back({std::move(message), micros()}); ready.notify_one();
+          }
+        } else if constexpr (std::is_same_v<T, protocol::ImagePixelsFrame>) {
+          std::lock_guard lock(mutex);
+          auto found = waitingForPixels.find(message.requestId);
+          if (found == waitingForPixels.end()) return;
+          Pending &item = found->second;
+          const auto &spans = item.request.imageSpans;
+          if (message.span != item.nextImage ||
+              message.pixels.size() != spans[item.nextImage].pixelBytes(limits.imagePatchPixels)) {
+            waitingForPixels.erase(found); pending.erase(message.requestId); --active;
+            error(message.requestId, "image pixels do not match the encoder request");
+            return;
+          }
+          auto &pixels = item.pixels;
+          pixels.insert(pixels.end(), message.pixels.begin(), message.pixels.end());
+          if (++item.nextImage == spans.size()) {
+            queue.push_back(std::move(item)); waitingForPixels.erase(found); ready.notify_one();
+          }
         } else if constexpr (std::is_same_v<T, protocol::CancelFrame> || std::is_same_v<T, protocol::StopFrame>) {
-          std::lock_guard lock(mutex); if (pending.contains(message.requestId)) cancelled.insert(message.requestId);
+          std::lock_guard lock(mutex);
+          if (pending.contains(message.requestId)) cancelled.insert(message.requestId);
+          if (auto found = waitingForPixels.find(message.requestId); found != waitingForPixels.end()) {
+            queue.push_back(std::move(found->second)); waitingForPixels.erase(found); ready.notify_one();
+          }
         } else if constexpr (std::is_same_v<T, protocol::StatusRequestFrame> ||
-                             std::is_same_v<T, protocol::ReleaseRequestFrame>) {
+                             std::is_same_v<T, protocol::ReleaseRequestFrame> ||
+                             std::is_same_v<T, protocol::GpuShareFrame>) {
           send(protocol::StatusJsonEvent{message.correlationId, status()});
-        } else { error(message.requestId, "encoder does not accept token masks"); }
+        } else if constexpr (std::is_same_v<T, protocol::MaskResponseFrame>) {
+          error(message.requestId, "encoder does not accept token masks");
+        }
       }, std::move(*decoded.value));
     }
   }

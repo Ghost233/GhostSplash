@@ -626,7 +626,7 @@ template <uint QHeads, uint KVHeads, bool Causal>
 inline void draft_attention_split_body(
     device bfloat *queries, device bfloat *keys, device bfloat *values,
     device bfloat *query_keys, device bfloat *query_values,
-    constant DraftAttentionBatchParams &params, uint3 group,
+    constant DraftAttentionBatchParams &params, constant DraftAttentionLayerGeometry &geometry, uint3 group,
     uint thread_index, uint lane, uint simd_group,
     threadgroup float *workspace, [[maybe_unused]] threadgroup bfloat *padded_keys,
     [[maybe_unused]] threadgroup bfloat *padded_values) {
@@ -637,7 +637,7 @@ inline void draft_attention_split_body(
   constexpr ulong Rows = SPLASH_DRAFT_QUERY_ROWS;
   constexpr ulong HeadDim = SPLASH_DRAFT_HEAD_DIMENSION;
   constexpr ulong Attention = draft_attention_width(QHeads);
-  const ulong capacity = params.capacity;
+  const ulong capacity = geometry.capacity;
   constexpr ulong PartialFloats = AttentionM * HeadDim + 2 * AttentionM;
   constexpr uint Groups = draft_query_groups(QHeads);
   static_assert(Groups % KVHeads == 0, "a KV head's query heads are whole groups");
@@ -655,8 +655,8 @@ inline void draft_attention_split_body(
       query_keys + batch * KVHeads * Rows * HeadDim + kv_head * Rows * HeadDim,
       query_values + batch * KVHeads * HeadDim * Rows +
           kv_head * Rows * HeadDim,
-      partials, params.value_stride, params.cache_length[batch], params.capacity,
-      params.sliding_window, group.z, params.splits,
+      partials, geometry.capacity, params.cache_length[batch], geometry.capacity,
+      geometry.sliding_window, group.z, params.splits,
       workspace,
 #if SPLASH_DRAFT_QUERY_ROWS >= 8
       partials + AttentionM * HeadDim,
@@ -690,6 +690,7 @@ inline void draft_attention_split_body(
       device bfloat *query_keys [[buffer(17)]],                                \
       device bfloat *query_values [[buffer(18)]],                              \
       constant DraftAttentionBatchParams &params [[buffer(19)]],               \
+      constant DraftAttentionLayerGeometry &geometry [[buffer(20)]],           \
       uint3 group [[threadgroup_position_in_grid]],                            \
       uint thread_index [[thread_index_in_threadgroup]],                       \
       uint lane [[thread_index_in_simdgroup]],                                 \
@@ -707,7 +708,7 @@ inline void draft_attention_split_body(
     threadgroup bfloat padded_keys[PadCurrent ? SPLASH_DRAFT_HEAD_DIMENSION * 16 : 1];     \
     threadgroup bfloat padded_values[PadCurrent ? SPLASH_DRAFT_HEAD_DIMENSION * 16 : 1];   \
     draft_attention_split_body<Q_HEADS, KV_HEADS, CAUSAL>(                     \
-        queries, keys, values, query_keys, query_values, params, group,        \
+        queries, keys, values, query_keys, query_values, params, geometry, group, \
         thread_index, lane, simd_group, workspace, padded_keys, padded_values); \
   }
 

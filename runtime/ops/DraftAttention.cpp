@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cstring>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -32,7 +33,7 @@ constexpr uint32_t kRows = SPLASH_DRAFT_QUERY_ROWS;
 // the first kRows, and its context commit one per row it retains.
 constexpr uint32_t kRopeRows = SPLASH_TARGET_VERIFY_ROWS;
 constexpr uint32_t kThreads = metal::CommandGraph::kDefaultThreads;
-constexpr uint32_t kWindowThreads = SPLASH_DRAFT_CONTEXT_SIMDGROUPS * 32;
+constexpr uint32_t SPLASH_DRAFT_SLIDING_WINDOWThreads = SPLASH_DRAFT_CONTEXT_SIMDGROUPS * 32;
 // Each split leaves a partial of its attention rows x (head dimensions + max
 // + sum) fp32 values behind the grouped queries.
 constexpr uint32_t kMostSplits = SPLASH_DRAFT_ATTENTION_MOST_SPLITS;
@@ -226,45 +227,79 @@ void DraftAttention::addPrepare(metal::CommandGraph &graph,
             {groups, lanes, 1});
 }
 
-void DraftAttention::addDecode(
-    metal::CommandGraph &graph, DraftDecodeAttentionBuffers buffers,
-    std::span<const uint32_t> cacheLengths, const DraftAttentionPlan &plan,
-    DraftAttentionGeometry geometry) {
+void DraftAttention::addDecode(metal::CommandGraph &graph, DraftDecodeAttentionBuffers buffers,
+                               const metal::MetalBuffer &lengths, const DraftAttentionPlan &plan,
+                               DraftAttentionGeometry geometry) {
   const auto shape = plan.shape();
   const auto workspace = plan.workspace();
   const uint32_t lanes = plan.lanes();
   requireGeometry(geometry);
-  if (cacheLengths.size() != lanes ||
-      buffers.persistentKeys.size() != kMaximumLanes ||
-      buffers.persistentValues.size() != kMaximumLanes)
+  if (buffers.persistentKeys.size() != kMaximumLanes || buffers.persistentValues.size() != kMaximumLanes)
     throw std::invalid_argument("invalid draft attention geometry");
   requireBytes(buffers.groupedQueries, workspace.groupedQueriesBytes, "draft grouped queries");
   requireBytes(buffers.queryKeys, workspace.queryKeysBytes, "draft query keys");
   requireBytes(buffers.queryValues, workspace.queryValuesBytes, "draft query values");
+  requireBytes(lengths, sizeof(DraftAttentionBatchParams), "draft attention lengths");
   for (uint32_t lane = 0; lane < lanes; ++lane) {
-    if (cacheLengths[lane] > SPLASH_MAXIMUM_CONTEXT_TOKENS)
-      throw std::invalid_argument("draft attention cache length exceeds limit");
-    if (!geometry.slidingWindow && cacheLengths[lane] > geometry.capacity)
-      throw std::invalid_argument("draft full attention history exceeds capacity");
     requireBytes(buffers.persistentKeys[lane], ringBytes(shape, geometry), "draft key ring");
     requireBytes(buffers.persistentValues[lane], ringBytes(shape, geometry), "draft value ring");
   }
-  DraftAttentionBatchParams params{geometry.capacity, lanes, plan.splits(), {}, geometry.capacity,
-                                  geometry.slidingWindow};
-  std::copy(cacheLengths.begin(), cacheLengths.end(),
-            std::begin(params.cache_length));
   metal::BufferList bindings{buffers.groupedQueries};
-  appendLaneBindings(bindings, buffers.persistentKeys,
-                     buffers.persistentValues);
+  appendLaneBindings(bindings, buffers.persistentKeys, buffers.persistentValues);
   bindings.push_back(buffers.queryKeys);
   bindings.push_back(buffers.queryValues);
+  bindings.push_back(lengths);
   // A grid of the query groups, each four query heads of one KV head.
   const uint32_t groups = draft_query_groups(shape.queryHeads);
   const bool causal = shape.causal || geometry.causal;
+  const DraftAttentionLayerGeometry layer{geometry.capacity, geometry.slidingWindow};
   graph.add(kernelName("draft_attention_bf16_split", shape) + (causal ? "_causal" : ""),
-            std::move(bindings), params, {groups, lanes, plan.splits()});
-  graph.add(kernelName("draft_attention_bf16_reduce", shape), {buffers.groupedQueries}, params,
+            std::move(bindings), layer, {groups, lanes, plan.splits()});
+  graph.add(kernelName("draft_attention_bf16_reduce", shape), {buffers.groupedQueries, lengths},
             {groups, lanes, 1}, {SPLASH_DRAFT_ATTENTION_ROWS * 8, 1, 1});
+}
+
+void DraftAttention::writeLengths(const metal::MetalBuffer &lengths, std::span<const uint32_t> cacheLengths,
+                                  const DraftAttentionPlan &plan) {
+  const uint32_t lanes = plan.lanes();
+  if (cacheLengths.size() != lanes)
+    throw std::invalid_argument("invalid draft attention geometry");
+  requireBytes(lengths, sizeof(DraftAttentionBatchParams), "draft attention lengths");
+  DraftAttentionBatchParams params{SPLASH_DRAFT_SLIDING_WINDOW, lanes, plan.splits(), {}, 0, 0};
+  for (uint32_t lane = 0; lane < lanes; ++lane) {
+    if (cacheLengths[lane] > SPLASH_MAXIMUM_CONTEXT_TOKENS)
+      throw std::invalid_argument("draft attention cache length exceeds limit");
+    params.cache_length[lane] = cacheLengths[lane];
+  }
+  void *contents = lengths.contents();
+  if (!contents)
+    throw std::invalid_argument("draft attention lengths are not visible to the host");
+  std::memcpy(contents, &params, sizeof params);
+}
+
+void DraftAttention::addAhead(metal::CommandGraph &graph, metal::MetalBuffer retained, metal::MetalBuffer laneRows,
+                              metal::MetalBuffer outputTokens, metal::MetalBuffer tokens, metal::MetalBuffer positions,
+                              metal::MetalBuffer lengths, std::span<const uint32_t> starts, uint32_t maskToken,
+                              const DraftAttentionPlan &plan) {
+  const uint32_t lanes = plan.lanes();
+  if (starts.size() != lanes)
+    throw std::invalid_argument("a draft's step ahead takes a start position a lane");
+  requireBytes(retained, uint64_t{lanes} * sizeof(uint32_t), "draft ahead retained counts");
+  requireBytes(laneRows, uint64_t{lanes} * sizeof(SplashLaneRows), "draft ahead lane rows");
+  requireBytes(tokens, uint64_t{lanes} * kRows * sizeof(uint32_t), "draft ahead tokens");
+  requireBytes(positions, uint64_t{lanes} * kRopeRows * sizeof(uint32_t), "draft ahead positions");
+  requireBytes(lengths, sizeof(DraftAttentionBatchParams), "draft attention lengths");
+  DraftAheadParams params{lanes, maskToken, SPLASH_DRAFT_SLIDING_WINDOW, plan.splits(),
+                          static_cast<uint32_t>(outputTokens.sizeBytes() / sizeof(uint32_t)), {}};
+  for (uint32_t lane = 0; lane < lanes; ++lane) {
+    if (starts[lane] > SPLASH_MAXIMUM_CONTEXT_TOKENS)
+      throw std::invalid_argument("draft attention cache length exceeds limit");
+    params.position[lane] = starts[lane];
+  }
+  graph.add("draft_ahead",
+            {std::move(retained), std::move(laneRows), std::move(outputTokens), std::move(tokens),
+             std::move(positions), std::move(lengths)},
+            params, {1, 1, 1}, {kMaximumLanes * kRopeRows, 1, 1});
 }
 
 void DraftAttention::addContextPrefill(
@@ -346,7 +381,7 @@ void DraftAttention::addWindowStore(metal::CommandGraph &graph,
                                     uint32_t startPosition, uint32_t width) {
   const metal::DispatchSize groups = windowGroups(context, window, rows, width);
   graph.add("prefill_draft_context_store", {std::move(context), std::move(window)},
-            DraftContextWindowParams{rows, startPosition, width}, groups, {kWindowThreads, 1, 1});
+            DraftContextWindowParams{rows, startPosition, width}, groups, {SPLASH_DRAFT_SLIDING_WINDOWThreads, 1, 1});
 }
 
 void DraftAttention::addWindowCommit(metal::CommandGraph &graph,
@@ -365,7 +400,7 @@ void DraftAttention::addWindowCommit(metal::CommandGraph &graph,
   requireBytes(laneRows, sizeof(LaneRows), "draft lane rows");
   graph.add("draft_context_window_commit",
             {std::move(context), std::move(window), std::move(retained), std::move(laneRows)},
-            DraftContextWindowParams{rows, startPosition, width}, groups, {kWindowThreads, 1, 1});
+            DraftContextWindowParams{rows, startPosition, width}, groups, {SPLASH_DRAFT_SLIDING_WINDOWThreads, 1, 1});
 }
 
 void DraftAttention::addWindowLoad(metal::CommandGraph &graph,
@@ -374,7 +409,7 @@ void DraftAttention::addWindowLoad(metal::CommandGraph &graph,
                                    uint32_t startPosition, uint32_t width) {
   const metal::DispatchSize groups = windowGroups(context, window, rows, width);
   graph.add("prefill_draft_context_load", {std::move(window), std::move(context)},
-            DraftContextWindowParams{rows, startPosition, width}, groups, {kWindowThreads, 1, 1});
+            DraftContextWindowParams{rows, startPosition, width}, groups, {SPLASH_DRAFT_SLIDING_WINDOWThreads, 1, 1});
 }
 
 } // namespace splash::ops

@@ -472,6 +472,9 @@ void QwenStateStorage::clearForColdStart(uint32_t index) {
 }
 
 void QwenStateStorage::clearDraftRings(uint32_t index) {
+  // A failed lane may still have a draft tail reading these rings.
+  backend_.checkHealth();
+  backend_.settleTail();
   for (const DFlashDraftRingLayer &layer : draft(index)) {
     clear(layer.keys, "draft ring keys");
     clear(layer.values, "draft ring values");
@@ -479,8 +482,20 @@ void QwenStateStorage::clearDraftRings(uint32_t index) {
 }
 
 uint64_t QwenStateStorage::releaseOneIdle(bool keepLane) noexcept {
-  const uint64_t before = backend_.memoryStats().allocatedBytes;
   const BufferCounts kept = keptForStart(keepLane, false);
+  // A pooled draft ring may be one that a decode cycle's tail still binds
+  // (Runtime::decodeAsync), which holds its memory until the tail ends: wait
+  // for the tail, as a release of memory does (MetalBackend::releaseMemory),
+  // so that the ring's bytes return now. A tail that failed left the backend
+  // unhealthy, which says why.
+  if (idleCells() <= kept.cells && !idleCachedCells() && idleRings() > kept.rings) {
+    try {
+      backend_.settleTail();
+    } catch (...) {
+      return 0;
+    }
+  }
+  const uint64_t before = backend_.memoryStats().allocatedBytes;
   if (idleCells() > kept.cells)
     pool_->cells.pop_back();
   else if (idleCachedCells())
@@ -615,6 +630,28 @@ QwenStateStorage::reserve(metal::AllocationFailure &refusal) {
     return nullptr;
   return std::shared_ptr<QwenStateReservation>(new QwenStateReservation(
       pool_, {std::move(buffers.cached), std::move(buffers.draft), std::move(buffers.window)}));
+}
+
+std::shared_ptr<const QwenCompositeState>
+QwenStateStorage::saveReply(const MetalBuffer &cell, const MetalBuffer &window, QwenLogicalLengths lengths,
+                            const std::function<void(uint64_t)> &fund) {
+  if (!idleWindows())
+    return {};
+  if (!idleCachedCells() && !emptyCell_) {
+    if (!idleCells() || layout_.target.cachedCellBytes() > layout_.target.cellBytes())
+      return {};
+    const uint64_t released = releaseOneIdle(false);
+    if (released < layout_.target.cachedCellBytes())
+      return {};
+    fund(released);
+  }
+  metal::AllocationFailure refusal;
+  const auto destination = reserve(refusal);
+  if (!destination)
+    return {};
+  copyExact(destination->buffers().gdn->buffers().stateBase, cell, "reply cell");
+  copyExact(destination->buffers().window->buffer(), window, "reply window");
+  return seal(*destination, lengths);
 }
 
 void QwenStateStorage::addCode(metal::CommandGraph &graph, bool quantize, const GdnParityBuffers &cell,

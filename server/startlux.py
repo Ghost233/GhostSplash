@@ -289,7 +289,7 @@ class StartLuxScorer:
                 answers[key] = answer
                 continue
             media = (
-                (passes[0][2].image_owner, passes[0][2].image_pixels)
+                passes[0][2].scoring_media
                 if passes[0][2].image_spans
                 else None
             )

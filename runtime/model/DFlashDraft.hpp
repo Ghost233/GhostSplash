@@ -289,7 +289,7 @@ loadDFlashDraftWeights(metal::MetalBackend &backend, DraftCheckpointLoader &file
 
 // A draft decode step (DFlashDraft::step): each lane's cache length and its
 // tree, which grows from its anchor, and the one vocabulary the step proposes
-// from, whose columns its head writes (DFlashDraft::addDecode) and its
+// from, whose columns its head writes (DFlashDraft::addHead) and its
 // selection reads (addSelection).
 struct DFlashDraftStep final {
   std::span<const uint32_t> cacheLengths;
@@ -356,11 +356,10 @@ public:
                          std::span<const DFlashDraftRingLayer> ring,
                          uint32_t rows, uint32_t startPosition) const;
 
-  // A step's draft layers and its logits over its vocabulary, then its
-  // proposals from them.
   [[nodiscard]] uint32_t decodeStorageLanes(uint32_t lanes) const;
-
-  void addDecode(metal::CommandGraph &graph, DFlashDecodeBuffers buffers, const DFlashDraftStep &step) const;
+  void addLayers(metal::CommandGraph &graph, const DFlashDecodeBuffers &buffers, uint32_t lanes,
+                 const metal::MetalBuffer &lengths) const;
+  void addHead(metal::CommandGraph &graph, const DFlashDecodeBuffers &buffers, const DFlashDraftStep &step) const;
   void addSelection(metal::CommandGraph &graph, const ops::DraftSelectorBuffers &buffers,
                     const DFlashDraftStep &step) const;
   // Sets each of `lanes` lanes' mask rows of the draft input `rows` (all but

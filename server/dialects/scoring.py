@@ -914,7 +914,7 @@ def prepare_systemone(app, body, *, deadline, disconnected, startlux=None):
                 for value in image_values
             ]
             images = app._prepare_images([{"content": parts}], deadline)
-            media = images, b"".join(image.pixels for image in images)
+            media = images, tuple(part["image_url"]["url"] for part in parts)
         if prefill_only:
             checkpoint()
             try:

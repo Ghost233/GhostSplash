@@ -1134,6 +1134,7 @@ RuntimeResources::create(const RuntimeResourcesConfig &inputConfig,
         loaded.streamedTable() ? loaded.streamedTable()->committedBytes() : 0,
         hostHeldBackBytes,
         cachedStatesBytes,
+        stateBytes,
     };
     // A lane's prefill command writes a group of chunks where the routed
     // experts stream (model::RuntimeGeometry::prefillChunks).
@@ -1142,8 +1143,7 @@ RuntimeResources::create(const RuntimeResourcesConfig &inputConfig,
         loaded.name(), loaded.maximumContextTokens(), loaded.targetKvLayout(config.kvFormat), footprint,
         config.stateFormat, streamed.plan ? streamed.plan->spill : KvSpillPlan{}, commandPages};
     EngineMemoryPlanResult result = evaluateEngineMemoryPlan(device, modelProfile, config.maximumMemoryBytes);
-    while (result.plan && modelProfile.footprint.runtime.holdShardedSelection(
-                              asked, result.plan->maximumContextTokens(), modelProfile.maximumContextTokens))
+    while (result.plan && modelProfile.footprint.runtime.holdShardedSelection(asked, result.plan->maximumContextTokens()))
       result = evaluateEngineMemoryPlan(device, modelProfile, config.maximumMemoryBytes);
     if (streamed.plan || !result.plan)
       return result;

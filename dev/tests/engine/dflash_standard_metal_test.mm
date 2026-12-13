@@ -4,6 +4,7 @@
 // CPU GEMM. Both causal and bidirectional proposal masks are exercised.
 #include "TestBuffers.hpp"
 #include "model/DFlashDraft.hpp"
+#include "metal/abi/DraftAttention.h"
 #include "LinearNumerics.hpp"
 #include "GgufFormatReference.hpp"
 
@@ -201,15 +202,17 @@ void run(MetalBackend &backend, bool causal) {
     buffers.persistentKeys[0][lane] = buffers.persistentKeys[0][0];
     buffers.persistentValues[0][lane] = buffers.persistentValues[0][0];
   }
+  const std::array<uint32_t, 1> lengths{0};
+  MetalBuffer lengthBuffer = allocated(backend, sizeof(DraftAttentionBatchParams));
+  DraftAttention::writeLengths(lengthBuffer, lengths, attentionPlan);
   {
     auto absent = buffers.persistentKeys[0];
     absent[0] = {};
     metal::CommandGraph refused;
-    const std::array<uint32_t, 1> lengths{0};
     splash::test::rejects([&] {
       DraftAttention::addDecode(refused,
           {buffers.attention, absent, buffers.persistentValues[0], buffers.queryKeys, buffers.queryValues},
-          lengths, attentionPlan,
+          lengthBuffer, attentionPlan,
           {capacity, causal ? 4096u : 0u, causal});
     }, "draft key ring buffer holds", "standard attention accepted an absent active cache");
     require(refused.empty(), "absent active draft cache encoded an attention dispatch");
@@ -257,8 +260,8 @@ void run(MetalBackend &backend, bool causal) {
               << " storage_rows=" << storageRows << '\n';
   }
   metal::CommandGraph graph;
-  const std::array<uint32_t,1> lengths{0};
-  draft.addDecode(graph, buffers, {lengths, {}, {}});
+  draft.addLayers(graph, buffers, 1, lengthBuffer);
+  draft.addHead(graph, buffers, {lengths, {}, {}});
   for (const auto &dispatch : graph.dispatches()) {
     require(dispatch.pipelineName.find("convolution") == std::string::npos,
             "standard DFlash incorrectly dispatched a convolution");
