@@ -138,7 +138,8 @@ TargetWeights loadTarget(metal::MetalBackend &backend, WeightImages &images, con
         case TargetSource::Safetensors: {
           if constexpr (std::remove_cvref_t<decltype(layout)>::loadsSafetensors) {
             const auto plan = safetensorsTargetPlan(layout, descriptor.integerSchemes);
-            SafetensorsTargetLoader loader(backend, images, directory, plan, table, experts, options.weights);
+            SafetensorsTargetLoader loader(backend, images, directory, plan, table, experts, options.weights,
+                                           descriptor.oqh);
             return readTarget(backend, images, descriptor, layout, std::ref(loader));
           } else {
             throw std::invalid_argument(std::string(layout.family) + " loads from a GGUF only");

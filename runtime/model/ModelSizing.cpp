@@ -122,7 +122,7 @@ StreamableWeights streamableWeights(const std::filesystem::path &root, const Mod
           return weights;
         }
         if constexpr (std::remove_cvref_t<decltype(layout)>::loadsSafetensors) {
-          const SafetensorsCheckpoint checkpoint(directory);
+          const SafetensorsCheckpoint checkpoint(directory, SourceContents::Files, &descriptor.oqh);
           const SafetensorsTargetPlan plan = safetensorsTargetPlan(layout, descriptor.integerSchemes);
           return targetWeights(
               layout,
@@ -131,7 +131,6 @@ StreamableWeights streamableWeights(const std::filesystem::path &root, const Mod
         } else {
           throw std::invalid_argument(std::string(layout.family) + " loads from a GGUF only");
         }
-
       },
       descriptor.target);
   result.loadedBytes += draftImageBytes(root / "draft", descriptor.draft);

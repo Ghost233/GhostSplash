@@ -278,6 +278,7 @@ ENGINE_CPP_SOURCES := \
 	runtime/ops/InklingVision.cpp \
 	runtime/ops/Linear.cpp \
 	runtime/ops/LinearGguf.cpp \
+	runtime/ops/Trellis.cpp \
 	runtime/ops/Lora.cpp \
 	runtime/ops/KernelSelection.cpp \
 	runtime/ops/MoE.cpp \
@@ -338,6 +339,7 @@ ENGINE_CPP_SOURCES := \
 	runtime/model/SparseRowStore.cpp \
 	runtime/model/WeightImages.cpp \
 	runtime/model/GgufPreparation.cpp \
+	runtime/model/OqhImage.cpp \
 	runtime/model/SlotRecycler.cpp \
 	runtime/model/ExpertStore.cpp \
 	runtime/model/StepCosts.cpp \
