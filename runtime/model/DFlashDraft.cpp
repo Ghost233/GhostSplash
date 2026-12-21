@@ -2,7 +2,6 @@
 #include "Checked.hpp"
 #include "DraftCheckpoint.hpp"
 #include "metal/abi/DraftAttention.h"
-#include "ops/CompactProjection.hpp"
 #include "ops/Embedding.hpp"
 #include "ops/RowCopy.hpp"
 
@@ -220,12 +219,6 @@ DFlashDraftStep DFlashDraft::step(std::span<const uint32_t> cacheLengths,
 }
 
 ops::DraftLogits DFlashDraft::logits(const DFlashDraftStep &step) const {
-  if (step.compactHead) {
-    // The compact head writes the compact vocabulary's columns in order; the
-    // selector maps candidate indices back to target tokens (compactMapping).
-    return ops::DraftLogits::of(ops::DraftVocabulary{}, step.compactHead->outputSize,
-                                step.compactHead->outputSize, static_cast<uint32_t>(step.lanes.size()));
-  }
   ops::DraftLogits result;
   for (size_t place = 0; place < step.lanes.size(); ++place) result.places[step.order[place]] = static_cast<uint8_t>(place);
   uint64_t first = 0;
@@ -245,13 +238,7 @@ uint64_t DFlashDraft::logitFloats(const DFlashDraftStep &step, size_t index) con
 
 void DFlashDraft::addSelection(metal::CommandGraph &graph, const ops::DraftSelectorBuffers &buffers,
                                const DFlashDraftStep &step) const {
-  auto selected = buffers;
-  if (step.compactHead) {
-    selected.compactMapping = step.compactMapping;
-    selected.compactVocabulary = step.compactHead->outputSize;
-    selected.compactValidRows = step.compactValidRows;
-  }
-  selector_.add(graph, selected, {weights_.predecessorCodebook, weights_.successorCodebook}, logits(step), step.lanes,
+  selector_.add(graph, buffers, {weights_.predecessorCodebook, weights_.successorCodebook}, logits(step), step.lanes,
                 operators_.draftSelectorShards(static_cast<uint32_t>(step.lanes.size())),
                 weights_.layout.kind == DraftKind::Standard, finish_.softcap);
 }
@@ -494,25 +481,6 @@ void DFlashDraft::addHead(metal::CommandGraph &graph, const DFlashDecodeBuffers 
   // bf16 activations. It runs in one plan or in passes, as the target's
   // head does (ops::Linear::addHead), whose passes leave no table.
   const ops::Linear &target = operators_.decodeLinear();
-  if (step.compactHead) {
-    // One compact head over the ranked/allowed columns; the selector maps its
-    // candidate indices through compactMapping and masks rows past validRows.
-    const ops::Projection &vocabularyProjection = *step.compactHead;
-    ops::PreparedInput prepared = ops::Normalization::addRms(
-        graph, buffers.normalized, weights_.finalNorm, buffers.finalHidden, layout.hiddenSize, rows, scratch,
-        target.headInput(vocabularyProjection, rows));
-    prepared = target.addHead(graph, backend_,
-                              {.input = buffers.finalHidden, .output = buffers.logits, .scratch = scratch,
-                               .prepared = prepared},
-                              vocabularyProjection, rows);
-    ops::addCompactLogitMask(graph, buffers.logits, rows, vocabularyProjection.outputSize, step.compactValidRows);
-    if (layout.kind == DraftKind::DFlash2)
-      linear.add(graph,
-                 {.input = buffers.finalHidden, .output = buffers.selectorHidden, .scratch = scratch,
-                  .prepared = prepared},
-                 weights_.selectorProjection, linear.plan(weights_.selectorProjection, rows));
-    return;
-  }
   ops::PreparedInput prepared = ops::Normalization::addRms(
       graph, buffers.normalized, weights_.finalNorm, buffers.finalHidden, layout.hiddenSize, rows, scratch,
       target.headInput(vocabularies_.front().head, rows));

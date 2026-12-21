@@ -17,16 +17,13 @@ constant uint SplashKvPageTokens = SPLASH_TARGET_KV_BLOCK_TOKENS;
 
 // A page format as the kernels take it (kv::Format, kv::FormatFacts on the
 // host), named by the CacheElement its kernels are compiled for: int8_t
-// (INT8), bfloat (BF16), SplashKvNvfp4 (NVFP4), uchar (q4h, adjacent signed
-// nibbles) or SplashQ4Block (GGML Q4_0's 18-byte blocks). Its trait states
-// the element its keys' and values' planes store (Stored) and the one an
-// attention stages them as (Staged), the bits a dimension takes (DataBits),
-// the values and bytes of a whole stored block where the format packs one
-// with its scale inline (BlockValues, BlockBytes; Q4_0's 32 and 18), and its
-// scales: one fp32 per (KV head, token) of each tensor that the softmax
-// applies (TokenScales, INT8's and q4h's), or one E4M3 byte per ScaleBlock
-// dimensions of a (KV head, token) that a read applies as it expands the
-// values (NVFP4's, kv_nvfp4.h), or none (BF16, Q4_0's inline half).
+// (INT8), bfloat (BF16), SplashKvNvfp4 (NVFP4) or uchar (q4h, adjacent signed
+// nibbles). Its trait states the element its keys' and values' planes store
+// (Stored) and the one an attention stages them as (Staged), the bits a
+// dimension takes (DataBits), and its scales: one fp32 per (KV head, token) of
+// each tensor that the softmax applies (TokenScales, INT8's and q4h's), or one
+// E4M3 byte per ScaleBlock dimensions of a (KV head, token) that a read applies
+// as it expands the values (NVFP4's, kv_nvfp4.h), or none (BF16).
 // splash_kv_data_bytes and splash_kv_scale_bytes give a (KV head, token)'s
 // bytes of each, from which every kernel addresses a page
 // (SplashKvAddressing). The element index functions below address formats of
@@ -42,8 +39,6 @@ template <> struct SplashKvFormat<int8_t> {
   static constexpr constant uint DataBits = 8;
   static constexpr constant bool TokenScales = true;
   static constexpr constant uint ScaleBlock = 0;
-  static constexpr constant uint BlockValues = 0;
-  static constexpr constant uint BlockBytes = 0;
 };
 template <> struct SplashKvFormat<bfloat> {
   using Stored = bfloat;
@@ -52,8 +47,6 @@ template <> struct SplashKvFormat<bfloat> {
   static constexpr constant uint DataBits = 16;
   static constexpr constant bool TokenScales = false;
   static constexpr constant uint ScaleBlock = 0;
-  static constexpr constant uint BlockValues = 0;
-  static constexpr constant uint BlockBytes = 0;
 };
 template <> struct SplashKvFormat<SplashKvNvfp4> {
   using Stored = uchar;
@@ -62,8 +55,6 @@ template <> struct SplashKvFormat<SplashKvNvfp4> {
   static constexpr constant uint DataBits = 4;
   static constexpr constant bool TokenScales = false;
   static constexpr constant uint ScaleBlock = 16;
-  static constexpr constant uint BlockValues = 0;
-  static constexpr constant uint BlockBytes = 0;
 };
 // q4h: normalized H256 Q/K and independent H64 V blocks, one fp32 scale per
 // (KV head, token) of each tensor, adjacent signed nibbles, token-major keys
@@ -75,20 +66,6 @@ template <> struct SplashKvFormat<uchar> {
   static constexpr constant uint DataBits = 4;
   static constexpr constant bool TokenScales = true;
   static constexpr constant uint ScaleBlock = 0;
-  static constexpr constant uint BlockValues = 0;
-  static constexpr constant uint BlockBytes = 0;
-};
-// GGML Q4_0: 32 values a block, half scale first then the low and high halves
-// of 16 nibbles, its scale inline in the 18 bytes of the block.
-template <> struct SplashKvFormat<SplashQ4Block> {
-  using Stored = SplashQ4Block;
-  using Staged = bfloat;
-  using Scale = float;
-  static constexpr constant uint DataBits = 4;
-  static constexpr constant bool TokenScales = false;
-  static constexpr constant uint ScaleBlock = 32;
-  static constexpr constant uint BlockValues = 32;
-  static constexpr constant uint BlockBytes = 18;
 };
 // Whether a format stores each dimension as one element of its own.
 template <typename CacheElement>
@@ -100,22 +77,15 @@ constexpr bool splash_kv_element_per_dimension() {
 // scales.
 template <typename CacheElement, uint HeadDim> constexpr uint splash_kv_data_bytes() {
   using Format = SplashKvFormat<CacheElement>;
-  if constexpr (Format::BlockBytes) {
-    static_assert(HeadDim % Format::BlockValues == 0, "a head holds whole blocks");
-    return HeadDim / Format::BlockValues * Format::BlockBytes;
-  } else {
-    static_assert(HeadDim * Format::DataBits % 8 == 0, "a token's row is whole bytes");
-    return HeadDim * Format::DataBits / 8;
-  }
+  static_assert(HeadDim * Format::DataBits % 8 == 0, "a token's row is whole bytes");
+  return HeadDim * Format::DataBits / 8;
 }
 template <typename CacheElement, uint HeadDim> constexpr uint splash_kv_scale_bytes() {
   using Format = SplashKvFormat<CacheElement>;
   static_assert(!Format::ScaleBlock || HeadDim % Format::ScaleBlock == 0, "a head holds whole scale blocks");
-  // A block-packed format's scale is in its blocks, not in a plane of its own.
-  if constexpr (Format::BlockBytes) return 0;
-  else if constexpr (Format::TokenScales) return sizeof(float);
-  else if constexpr (Format::ScaleBlock) return HeadDim / Format::ScaleBlock;
-  else return 0;
+  return Format::TokenScales  ? sizeof(float)
+         : Format::ScaleBlock ? HeadDim / Format::ScaleBlock
+                              : 0;
 }
 
 // An element's index in a layer's region of one tensor of a format of one

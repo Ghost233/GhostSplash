@@ -55,4 +55,7 @@ TEST_STAGED_KV_STORE(test_staged_kv_store_bf16_kv2_d128, 2, 128, bfloat, false)
 TEST_STAGED_KV_STORE(test_staged_kv_store_q8_kv2_vt, 2, 256, int8_t, true)
 TEST_STAGED_KV_STORE(test_staged_kv_store_bf16_kv2_vt, 2, 256, bfloat, true)
 TEST_STAGED_KV_STORE(test_staged_kv_store_nvfp4_kv2_vt, 2, 256, SplashKvNvfp4, true)
+TEST_STAGED_KV_STORE(test_staged_kv_store_q4h, 4, 256, uchar, false)
+TEST_STAGED_KV_STORE(test_staged_kv_store_q4h_kv2_g8, 2, 256, uchar, false)
+TEST_STAGED_KV_STORE(test_staged_kv_store_q4h_kv2_vt, 2, 256, uchar, true)
 #undef TEST_STAGED_KV_STORE

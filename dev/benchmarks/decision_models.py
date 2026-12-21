@@ -133,7 +133,7 @@ class MemorySampler:
 def environment(exclude):
     # Import only when running from a checkout; the established isolation
     # probe detects active inference and benchmark binaries without stopping them.
-    from dev.benchmarks.qwen4b_ffn_cache import environment as existing_probe
+    from dev.benchmarks.isolation import environment as existing_probe
 
     return existing_probe(exclude=exclude)
 
@@ -281,7 +281,7 @@ def run(args):
         "isolation": [],
         "models": {},
     }
-    from dev.benchmarks.qwen4b_ffn_cache import DEVICE_LOCK
+    from dev.benchmarks.isolation import DEVICE_LOCK
 
     lock = DEVICE_LOCK.open("a")
     fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)

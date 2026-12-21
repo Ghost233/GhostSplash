@@ -5,7 +5,7 @@ import json
 import os
 from pathlib import Path
 
-from dev.benchmarks import qwen4b_ffn_cache as isolation
+from dev.benchmarks import isolation
 from dev.benchmarks import qwen4b_matrix as matrix
 from dev.benchmarks import qwen4b_matrix_adapter as adapter
 from dev.benchmarks import swift27b_kv as swift
@@ -101,9 +101,6 @@ def main():
         prompt = matrix.read_json(swift.OUT / "inputs.json")["prompts"][0]
         eos = adapter.eos_ids(Path(plan["model_root"]))
         references, full = {}, {}
-        rank = swift.OUT / "input-frequency-ranking.splash"
-        matrix.require(rank.is_file(), "compact ranking missing")
-        report["ranking_sha256"] = adapter.sha_file(rank)
         cases = [(kv, "off", 512) for kv in swift.KV]
         cases += [(kv, "on", 16384) for kv in swift.KV]
         cases += [("q4h", "repeat", 16384)]
@@ -118,7 +115,6 @@ def main():
                 matrix.require(
                     adapter.sha_file(path) == digest, "artifact changed: " + path
                 )
-            enabled = arm != "off"
             os.environ.update(MTL_SHADER_VALIDATION="0", MTL_DEBUG_LAYER="0")
             name = f"{index:02d}-{kv}-{arm}-{length}"
             directory = OUT / name
@@ -133,13 +129,7 @@ def main():
                 "protocol": "qwen4b-matrix-v1",
                 "operation": "run_batch",
                 "mode": "correctness",
-                "optional_features_correctness": True,
-                "optional_features": {
-                    "prompt_lookup": enabled,
-                    "compact_draft_head": enabled,
-                    "fast_topk": False,
-                    "compact_draft_ranking": str(rank),
-                },
+                "extended_correctness": True,
                 "model_root": plan["model_root"],
                 "metallib": str(swift.BUILD / "splash.metallib"),
                 "identity": identity,
@@ -210,28 +200,6 @@ def main():
                 == memory["backend_current_bytes"],
                 "memory ledger differs",
             )
-            features = raw["optional_features"]
-            matrix.require(
-                features["configured"]
-                == {
-                    "prompt_lookup": enabled,
-                    "compact_draft_head": enabled,
-                    "fast_topk": False,
-                },
-                "actual feature settings differ",
-            )
-            if enabled:
-                matrix.require(
-                    features["compact_cycles"] > 0 and features["lookup_hits"] > 0,
-                    "enabled optional features were not exercised",
-                )
-            else:
-                matrix.require(
-                    features["extra_metal_bytes"] == 0
-                    and features["compact_cycles"] == 0
-                    and features["lookup_hits"] == 0,
-                    "disabled optional features executed or allocated",
-                )
             swift.save(directory / "result.json", raw)
             comparison = None
             if arm == "off":
@@ -260,7 +228,6 @@ def main():
                     "facts_pass": True,
                     "output_sha256": matrix.digest(tokens),
                     "ane_actual": raw["ane_actual"],
-                    "optional_features": features,
                     "memory_report": memory,
                     "directory": str(directory),
                 }

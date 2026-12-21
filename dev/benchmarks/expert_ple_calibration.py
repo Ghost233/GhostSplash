@@ -18,8 +18,7 @@ import threading
 import time
 from pathlib import Path
 
-from dev.benchmarks import abba
-from dev.benchmarks import qwen4b_ffn_cache as isolation
+from dev.benchmarks import abba, isolation
 from dev.tests import smoke_real as smoke
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -82,10 +81,6 @@ def allocation(status, ple):
         or features["draft_block_size"] != 8
         or features["prefill_token_budget"] != 2048
         or features["ffn_cache_bytes"] != 0
-        or any(
-            features["optional"][key]
-            for key in ("prompt_lookup", "fast_topk", "compact_draft_head")
-        )
     ):
         raise ValueError("fixed feature settings changed")
     return dict(
@@ -246,14 +241,6 @@ def command(args, port, ple):
         "--verify-rows",
         "all",
         "--disable-ane",
-        "--prompt-lookup",
-        "off",
-        "--fast-topk",
-        "off",
-        "--compact-draft-head",
-        "off",
-        "--experimental-quantized-ffn",
-        "off",
         "--expert-memory",
         str(POOL - ple),
         "--ple-memory",

@@ -174,6 +174,47 @@ bool countersZero(const ops::HyperNormScratch &s) {
                      [](uint32_t c) { return c == 0; });
 }
 
+void projectionActivationTest(MetalBackend &backend) {
+  constexpr uint32_t Width = 97, Rows = 4, StorageRows = 5, Block = 64;
+  std::vector<uint16_t> input(Width * StorageRows);
+  for (uint32_t col = 0; col < Width; ++col) {
+    input[col] = bf16(float(int((col * 19) % 89) - 44) / 64);
+    input[Width + col] = bf16(float(int((col * 5) % 67) - 33) / 128);
+    input[3 * Width + col] = input[col];
+    input[4 * Width + col] = bf16(9.0f);
+  }
+  input[3 * Width] = 0x7fc0;
+  constexpr double codeMaximum = 127;
+  auto expected = input;
+  std::fill(expected.begin() + Rows * Width, expected.end(), 0);
+  for (uint32_t row = 0; row < Rows; ++row)
+    for (uint32_t start = 0; start < Width; start += Block) {
+      const uint32_t active = std::min(Block, Width - start);
+      std::array<double, Block> values{};
+      for (uint32_t j = 0; j < active; ++j) values[j] = f32(input[row * Width + start + j]);
+      if (!std::ranges::all_of(values, [](double value) { return std::isfinite(value); })) continue;
+      double maximum = 0;
+      for (double value : values) maximum = std::max(maximum, std::abs(value));
+      if (maximum > 0)
+        for (auto &value : values) value = std::nearbyint(value * codeMaximum / maximum) * maximum / codeMaximum;
+      for (uint32_t j = 0; j < active; ++j) expected[row * Width + start + j] = bf16(float(values[j]));
+    }
+  const auto source = upload(backend, input);
+  const auto output = scratch(backend, source.sizeBytes());
+  auto inplace = upload(backend, input);
+  CommandGraph graph;
+  ops::addQuantizedProjectionInput(graph, source, output, Width, Rows, StorageRows);
+  ops::addQuantizedProjectionInput(graph, inplace, inplace, Width, Rows, StorageRows);
+  run(backend, graph);
+  const auto actual = download<uint16_t>(output, input.size());
+  bool matches = true;
+  for (size_t i = 0; i < expected.size(); ++i)
+    matches &= actual[i] == expected[i] || closeBf16(f32(actual[i]), f32(expected[i]), 0.001);
+  matches &= actual == download<uint16_t>(inplace, input.size());
+  matches &= actual != input && actual[3 * Width] == input[3 * Width] && actual.back() == 0;
+  check(matches, "INT8 projection activation reference");
+}
+
 // Lanes' rows of a verify step as its proposer writes them on the device
 // (SplashLaneRows), each lane's rows as a chain (a SplashTreeRow a row), and
 // the step of them.
@@ -517,7 +558,7 @@ void hyperCombineNormTest(MetalBackend &backend, bool exact, uint32_t hidden) {
 }
 
 // A mix's down projection that applies the low step as its epilogue
-// (ops::LinearEpilogue::HyperLow: gguf_column_l, gguf_matrix_l_m*) against its
+// (ops::LinearEpilogue::HyperLow) against its
 // plain projection and the low step apart (hyper_connection_low): the same
 // bf16 rows, bit for bit (`exact`; under shader validation as sameValues
 // compares), for both families' down projections in the formats their
@@ -528,6 +569,7 @@ void hyperCombineNormTest(MetalBackend &backend, bool exact, uint32_t hidden) {
 void hyperLowTest(MetalBackend &backend, bool exact) {
   std::mt19937 rng(19);
   const ops::Linear linear(backend.capabilities(), ops::Int8Activations::Off, ops::StepKind::Decode);
+  const ops::Linear prefill(backend.capabilities(), ops::Int8Activations::On, ops::StepKind::Prefill);
   const bool matrixRuns = linear.calibration().matmulLanes == ops::MatmulLanes::Quads;
   constexpr uint32_t kMostRows = ops::kMaximumStagedRows;
   const auto zeroed = [&](uint64_t bytes) {
@@ -555,6 +597,11 @@ void hyperLowTest(MetalBackend &backend, bool exact) {
         std::vector<ops::LinearConfig> configs;
         const ops::LinearPlan policy = linear.plan(down, rows);
         if (ops::Linear::takesHyperLow(policy, down)) configs.push_back(policy.configuration());
+        const ops::LinearPlan prefillPolicy = prefill.plan(down, rows);
+        if (prefillPolicy.configuration().tile == ops::LinearTile::GgufPrefillInt8) {
+          check(ops::Linear::takesHyperLow(prefillPolicy, down), "INT8 prefill selects the fused low step");
+          configs.push_back(prefillPolicy.configuration());
+        }
         for (uint32_t splits = 1;
              splits <= ops::LinearConfig::kMaximumSplits && inputs / 32 >= splits * GGUF_COLUMN_SPLITS; splits *= 2) {
           if (rows <= GGUF_COLUMN_ROWS) configs.push_back({.tile = ops::LinearTile::GgufColumn, .splits = splits});
@@ -567,20 +614,22 @@ void hyperLowTest(MetalBackend &backend, bool exact) {
           const ops::LinearPlan low =
               ops::Linear::plan({matrix, rows, ops::LinearEpilogue::HyperLow}, config, ops::FloatOutput::BFloat16);
           const ops::LinearScratchSize size = plain.scratchSize();
-          const ops::LinearScratch split{{}, {}, zeroed(size.partials), zeroed(size.counters)};
+          const ops::LinearScratch projectionScratch{zeroed(size.input), zeroed(size.sums),
+                                                     zeroed(size.partials), zeroed(size.counters)};
           const uint64_t outputBytes = uint64_t{plain.storageRows()} * rank * 2;
           const MetalBuffer apart = zeroed(outputBytes), applied = zeroed(outputBytes);
           CommandGraph graph;
-          linear.add(graph, {.input = input, .output = apart, .scratch = split}, down, plain);
+          linear.add(graph, {.input = input, .output = apart, .scratch = projectionScratch}, down, plain);
           ops::HyperConnection::addLow(graph, apart, shape, rows);
-          linear.add(graph, {.input = input, .output = applied, .scratch = split}, down, low);
+          linear.add(graph, {.input = input, .output = applied, .scratch = projectionScratch}, down, low);
           run(backend, graph);
           ++runs;
           if (sameValues(exact, apart, applied, uint64_t{rows} * rank * 2)) continue;
           ok = false;
+          const char *tile = config.tile == ops::LinearTile::GgufPrefillInt8 ? "INT8 prefill" :
+              config.tile == ops::LinearTile::GgufMatrix ? "matrix" : "column";
           std::cout << "  " << kQuantFormats[format].name << " [" << rank << " x " << inputs << "] on the "
-                    << (config.tile == ops::LinearTile::GgufMatrix ? "matrix" : "column") << " tile, "
-                    << config.splits << " splits, differs at " << rows << " rows\n";
+                    << tile << " tile, " << config.splits << " splits, differs at " << rows << " rows\n";
         }
       }
     }
@@ -3119,8 +3168,12 @@ int main(int argc, const char *argv[]) {
   @autoreleasepool {
     try {
       const bool bitwise = argc == 3 && std::string(argv[2]) == "bitwise";
-      if (argc != 2 && !bitwise) throw std::runtime_error("usage: qwen4-kernels METALLIB [bitwise]");
+      const bool activations = argc == 3 && std::string(argv[2]) == "activations";
+      if (argc != 2 && !bitwise && !activations)
+        throw std::runtime_error("usage: qwen4-kernels METALLIB [bitwise|activations]");
       MetalBackend backend(argv[1]);
+      projectionActivationTest(backend);
+      if (activations) return failures != 0;
       const bool exact = !splash::test::shaderValidation();
       if (bitwise) {
         // Uninstrumented: the norm's kernels alone, exact.

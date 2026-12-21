@@ -791,8 +791,8 @@ void run(const std::string &metallib) {
     teardown(backend, governor, readers, format);
     windowReadBesideARelease(backend, governor, readers, format);
   }
-  for (const auto format : {kv::Format::Int4Hadamard, kv::Format::Q4_0Hadamard, kv::Format::Q4_0Unrotated}) {
-    const kv::Layout layout{8, 4, 256, format};
+  {
+    const kv::Layout layout{8, 4, 256, kv::Format::Int4Hadamard};
     roundTrip(backend, governor, readers, layout);
     persistentRoundTrip(backend, governor, readers, layout);
   }

@@ -395,6 +395,7 @@ struct LinearScratch final {
   // An updated projection's t = A x and base sums before the epilogue.
   metal::MetalBuffer loraDown{};
   metal::MetalBuffer loraRows{};
+  metal::MetalBuffer activation{};
 };
 // One layer's SwiGLU projections: down(silu(gate x) * up x).
 struct SwiGluProjections final {
@@ -409,7 +410,7 @@ struct PrefillFfnBuffers final {
   LinearScratch scratch;
 };
 struct LinearScratchSize final {
-  uint64_t input = 0, sums = 0, partials = 0, counters = 0, rotated = 0, loraDown = 0, loraRows = 0;
+  uint64_t input = 0, sums = 0, partials = 0, counters = 0, rotated = 0, loraDown = 0, loraRows = 0, activation = 0;
   // Grows each field to hold `other`'s too.
   LinearScratchSize &include(const LinearScratchSize &other) noexcept {
     input = std::max(input, other.input);
@@ -419,6 +420,7 @@ struct LinearScratchSize final {
     rotated = std::max(rotated, other.rotated);
     loraDown = std::max(loraDown, other.loraDown);
     loraRows = std::max(loraRows, other.loraRows);
+    activation = std::max(activation, other.activation);
     return *this;
   }
 };
@@ -524,10 +526,6 @@ struct LinearBuffers final {
   PreparedInput prepared{};
 };
 
-enum class FfnPrefillKernel : uint8_t { Baseline, M64N32, Q4KGroupScale };
-[[nodiscard]] FfnPrefillKernel ffnPrefillKernel(const Projection &projection, const LinearPlan &plan) noexcept;
-[[nodiscard]] bool ffnPrefillGateUpEligible(const SwiGluProjections &ffn, uint32_t rows) noexcept;
-
 // Whether plans may round activations to int8 where an int8-activation path
 // takes them, a precision choice made once per runtime (ExecutionPlans) beside
 // the device's measured KernelCalibration: the int8 prefill and decode tiles
@@ -535,6 +533,17 @@ enum class FfnPrefillKernel : uint8_t { Baseline, M64N32, Q4KGroupScale };
 // every activation bf16; on, the GPU's int8 matmul, twice its bf16 rate, takes
 // about a quarter off Qwen3.8-27B MLX 4-bit prefill.
 enum class Int8Activations : uint8_t { Off, On };
+enum class ActivationPrecision : uint8_t { Auto, Bf16, Int8 };
+
+[[nodiscard]] constexpr bool explicitQuantizedActivations(ActivationPrecision precision) noexcept {
+  return precision == ActivationPrecision::Int8;
+}
+
+// Quantize the live rows before a BF16 projection. Padding rows are zeroed.
+// The source and destination may name the same buffer.
+void addQuantizedProjectionInput(metal::CommandGraph &graph, const metal::MetalBuffer &input,
+                                 const metal::MetalBuffer &output, uint32_t width, uint32_t rows,
+                                 uint32_t storageRows);
 // The work a plan computes: a prefill chunk's rows, or a decode step's, the
 // verify blocks of its lanes, which take no int8 prefill path whatever their
 // rows (int8PrefillPaths, KernelSelection.cpp).
@@ -563,9 +572,11 @@ class Linear final {
 public:
   // `taken`, where given, records the int8 paths its plans select.
   explicit Linear(const DeviceCapabilities &device, Int8Activations int8Activations, StepKind step,
-                  std::shared_ptr<Int8PathsTaken> taken = {}) noexcept;
+                  std::shared_ptr<Int8PathsTaken> taken = {},
+                  ActivationPrecision precision = ActivationPrecision::Auto) noexcept;
   [[nodiscard]] const KernelCalibration &calibration() const noexcept { return calibration_; }
   [[nodiscard]] Int8Activations int8Activations() const noexcept { return int8Activations_; }
+  [[nodiscard]] ActivationPrecision activationPrecision() const noexcept { return precision_; }
 
   [[nodiscard]] LinearPlan plan(LinearWorkload workload) const;
   // The plan of `workload` for the projection, into its destination type; a gate/up plan also runs `gate`. A
@@ -691,8 +702,6 @@ private:
   void addGgufStaged(metal::CommandGraph &graph, const LinearBuffers &buffers,
                      const Projection &projection, const LinearPlan &plan,
                      const Projection *gate) const;
-  bool addFfnPrefillGateUp(metal::CommandGraph &graph, const SwiGluProjections &ffn,
-                           const PrefillFfnBuffers &buffers, uint32_t rows) const;
   void addGgufPrefill(metal::CommandGraph &graph, const LinearBuffers &buffers,
                       const Projection &projection, const LinearPlan &plan, const Projection *gate) const;
   void addGgufPrefillInt8(metal::CommandGraph &graph, const LinearBuffers &buffers,
@@ -713,6 +722,7 @@ private:
                             const Projection &projection, const LinearPlan &plan) const;
   KernelCalibration calibration_;
   Int8Activations int8Activations_;
+  ActivationPrecision precision_;
   StepKind step_;
   std::shared_ptr<Int8PathsTaken> taken_;
 };

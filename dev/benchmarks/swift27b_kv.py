@@ -10,17 +10,16 @@ import time
 from collections import Counter
 from pathlib import Path
 
-from dev.benchmarks import qwen4b_ffn_cache as isolation
+from dev.benchmarks import isolation
 from dev.benchmarks import qwen4b_matrix as matrix
 from dev.benchmarks import qwen4b_matrix_adapter as adapter
-from dev.tools.compact_draft_ranking import write_ranking
 from install import assembly, gguf, models
 
 ROOT = Path(__file__).resolve().parents[2]
 OUT = ROOT / "build/swift27b-kv16k-c1-v2"
 BUILD = ROOT / "build/ghost-merge-validation/block-8"
 MODEL_ID = "ukisai/Swift-1.5-Qwen3.8-27B-GSQ-RCO-GGUF:IQ3_S-mtp"
-KV = ("bf16", "int8", "q4_0", "q4_0_unrotated", "q4h")
+KV = ("bf16", "int8", "q4h")
 BASE = {
     "ane_requested": True,
     "ane_share": 0.5,
@@ -119,7 +118,7 @@ def prepare():
     oracle = replace_once(
         oracle,
         '        if (value != "int8" && value != "bf16") fail("invalid KV format");\n        format = value == "int8" ? kv::Format::Int8 : kv::Format::BFloat16;',
-        '        if (value != "int8" && value != "bf16" && value != "q4h" && value != "q4_0" && value != "q4_0_unrotated") fail("invalid KV format");\n        format = value == "int8" ? kv::Format::Int8 : value == "q4h" ? kv::Format::Int4Hadamard : value == "q4_0" ? kv::Format::Q4_0Hadamard : value == "q4_0_unrotated" ? kv::Format::Q4_0Unrotated : kv::Format::BFloat16;',
+        '        if (value != "int8" && value != "bf16" && value != "q4h") fail("invalid KV format");\n        format = value == "int8" ? kv::Format::Int8 : value == "q4h" ? kv::Format::Int4Hadamard : kv::Format::BFloat16;',
     )
     marker = "    // A reusable composite state contains no final hidden."
     assert oracle.count(marker) == 1
@@ -241,7 +240,7 @@ def prepare():
         "kv_formats": KV,
         "rounds": 3,
         "planned": 15,
-        "features": {"lookup": True, "compact": True, "fast": False},
+        "features": {"lookup": True, "fast": False},
         "weights": weights,
         "runtime_code_sha256": adapter.code_sha256(ROOT),
         "artifacts": artifacts,
@@ -365,7 +364,6 @@ def run():
                 in (directory / "stdout.log").read_text()
             ), ("numeric gate failed", kv)
             print("NUMERIC PASS", kv, flush=True)
-        rank = OUT / "input-frequency-ranking.splash"
         short = copy.deepcopy(prompts[0])
         short["token_ids"] = short["token_ids"][:64]
         short["input_sha256"] = matrix.digest(short["token_ids"])
@@ -420,11 +418,6 @@ def run():
                 performance=False,
             ),
         )
-        counts = Counter(token for prompt in prompts for token in prompt["token_ids"])
-        write_ranking(
-            rank,
-            sorted(range(len(codec)), key=lambda token: (-counts[token], token)),
-        )
         os.environ.update(
             MTL_SHADER_VALIDATION="0",
             MTL_DEBUG_LAYER="0",
@@ -449,12 +442,6 @@ def run():
                         "group_id": matrix.digest(parameters),
                     }
                     payload = {
-                        "optional_features": {
-                            "prompt_lookup": True,
-                            "compact_draft_head": True,
-                            "fast_topk": False,
-                            "compact_draft_ranking": str(rank),
-                        },
                         "protocol": "qwen4b-matrix-v1",
                         "operation": "run_batch",
                         "mode": "performance",
@@ -538,11 +525,6 @@ def run():
                         sum(raw["memory_report"][k] for k in isolation.CATEGORIES)
                         == raw["memory_report"]["backend_current_bytes"]
                     )
-                    assert raw["optional_features"]["configured"] == {
-                        "prompt_lookup": True,
-                        "compact_draft_head": True,
-                        "fast_topk": False,
-                    }
                     tokens = raw["requests"][0]["output_token_ids"]
                     if kv in goldens:
                         assert tokens == goldens[kv], (
@@ -564,7 +546,6 @@ def run():
                         "timings": request["timings"],
                         "memory_report": raw["memory_report"],
                         "ane_actual": raw["ane_actual"],
-                        "optional_features": raw["optional_features"],
                         "draft_acceptance": raw["accepted_draft_tokens"]
                         / raw["drafted_tokens"],
                         "observed_busy_pids": sorted(

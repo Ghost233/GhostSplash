@@ -89,7 +89,6 @@ public:
   telemetry() const noexcept override;
   void setAneFfn(ops::AneFfn *split) override;
   void withPrefillFfn(const PrefillFfnUse &use) override;
-  [[nodiscard]] OptionalFeatureReport optionalFeatureReport() const override;
 
 private:
   // The state lane of a resident request; the storage checks that its

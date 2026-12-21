@@ -863,8 +863,9 @@ uint32_t parseLanes(std::string_view value) {
 // --activations, as serve's: whether activations may round to int8
 // where an int8-activation path takes them.
 ops::Int8Activations parseInt8Activations(std::string_view value) {
-  if (value != "auto" && value != "bf16") throw std::invalid_argument("--activations requires auto or bf16");
-  return value == "auto" ? ops::Int8Activations::On : ops::Int8Activations::Off;
+  if (value != "auto" && value != "bf16" && value != "int8")
+    throw std::invalid_argument("--activations requires auto, bf16 or int8");
+  return value == "bf16" ? ops::Int8Activations::Off : ops::Int8Activations::On;
 }
 
 // --weights, as serve's: whether the target's 16-bit projections load as
@@ -1060,8 +1061,8 @@ int main(int argc, char **argv) {
                    "[--samples COUNT] [--progress PATH] "
                    "[--scenario NAME[,NAME...]] [--ane-ffn-share SHARE "
                    "[--ane-ffn-minimum-rows ROWS]] [--ane-calibration again] [--max-context TOKENS] "
-                   "[--kv-format int8|bf16|q4h|q4_0|q4_0_unrotated] "
-                   "[--activations auto|bf16|q4h] [--weights original|auto] [--verify-rows all|auto] [--lanes LANES] "
+                   "[--kv-format int8|bf16|q4h] "
+                   "[--activations auto|bf16|int8] [--weights original|auto] [--verify-rows all|auto] [--lanes LANES] "
                    "[--logits DIR [--logits-from DIR] [--logits-width LANES] [--logits-cache evict|keep]] "
                    "[--context-lengths TOKENS[,TOKENS...]] [--short-idle SECONDS] [--prompts PATH]\n"
                    "  NAME: decode, partial, short, transcripts, context, exact, logits or resume "
@@ -1138,25 +1139,17 @@ int main(int argc, char **argv) {
         aneFfnMinimumRows = parseAneFfnMinimumRows(argv[index + 1]);
       } else if (option == "--kv-format") {
         const std::string_view value(argv[index + 1]);
-        if (value != "int8" && value != "bf16" && value != "q4h" &&
-          value != "q4_0" && value != "q4_0_unrotated")
-          throw std::invalid_argument("--kv-format requires int8, bf16, q4h, q4_0 or q4_0_unrotated");
+        if (value != "int8" && value != "bf16" && value != "q4h")
+          throw std::invalid_argument("--kv-format requires int8, bf16 or q4h");
         kvFormat = value == "int8" ? kv::Format::Int8
-            : value == "q4h" ? kv::Format::Int4Hadamard
-          : value == "q4_0" ? kv::Format::Q4_0Hadamard
-          : value == "q4_0_unrotated" ? kv::Format::Q4_0Unrotated : kv::Format::BFloat16;
+            : value == "q4h" ? kv::Format::Int4Hadamard : kv::Format::BFloat16;
       } else if (option == "--max-context") {
         maxContext = parseMaxContext(argv[index + 1]);
       } else if (option == "--activations") {
         const std::string_view value(argv[index + 1]);
-        if (value == "q4h") {
-          activations = ops::ActivationPrecision::Query4;
-          int8Activations = ops::Int8Activations::Off;
-        } else {
-          int8Activations = parseInt8Activations(value);
-          activations = *int8Activations == ops::Int8Activations::On ? ops::ActivationPrecision::Auto
-                                                                    : ops::ActivationPrecision::Bf16;
-        }
+        int8Activations = parseInt8Activations(value);
+        activations = value == "int8" ? ops::ActivationPrecision::Int8
+                    : value == "auto" ? ops::ActivationPrecision::Auto : ops::ActivationPrecision::Bf16;
       } else if (option == "--weights") {
         weights = parseWeights(argv[index + 1]);
       } else if (option == "--verify-rows") {

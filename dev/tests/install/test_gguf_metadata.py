@@ -453,6 +453,31 @@ class GgufMetadataTests(unittest.TestCase):
         self.assertEqual(config["text_config"]["num_hidden_layers"], 40)
         self.assertEqual(config["text_config"]["max_position_embeddings"], 1048576)
 
+    def test_qwen4_screen_accepts_fused_projections(self):
+        values = fixture(family=QWEN4, native=True)
+        preferred = ("Q4_K", "F32", "BF16")
+        tensors = {
+            name: GGML[next(kind for kind in preferred if kind in types)]
+            for name, types in gguf.loaded_tensors(self.metadata(values)).items()
+        }
+        for fused, first, second, kind in (
+            ("attn_qkv_gate", "attn_qkv", "attn_gate", "Q4_K"),
+            ("ssm_beta_alpha", "ssm_beta", "ssm_alpha", "BF16"),
+            ("hc_attn_down_inject", "hc_attn_down", "hc_attn_inject", "Q8_0"),
+            ("hc_ffn_down_inject", "hc_ffn_down", "hc_ffn_inject", "Q8_0"),
+        ):
+            tensors.pop(f"blk.0.{first}.weight")
+            tensors.pop(f"blk.0.{second}.weight")
+            tensors[f"blk.0.{fused}.weight"] = GGML[kind]
+        path = write_gguf(self.root / "fused.gguf", values, tensors.items())
+        gguf.require_loadable(gguf.Metadata(path, tensors=True))
+
+        # The runtime requires both separate tensors when either is present.
+        tensors["blk.0.attn_qkv.weight"] = GGML["Q4_K"]
+        path = write_gguf(self.root / "partial.gguf", values, tensors.items())
+        with self.assertRaisesRegex(models.ModelError, "attn_gate.weight missing"):
+            gguf.require_loadable(gguf.Metadata(path, tensors=True))
+
     def test_vision_config_derives_the_position_grid_and_rejects_other_towers(self):
         vision = self.metadata(vision_fixture())
         # 768-pixel images in 16-pixel patches: a 48 x 48 position grid.

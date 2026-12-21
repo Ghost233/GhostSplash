@@ -44,29 +44,24 @@ Qwen3_5_4BDFlashWeights loadQwen3_5_4BDFlashWeights(metal::MetalBackend &backend
 }
 
 template <class Weights>
-void buildPrefillCache(metal::MetalBackend &backend, WeightImages &images, Weights &weights, uint64_t budgetBytes) {
+void buildPrefillCache(metal::MetalBackend &backend, WeightImages &images, Weights &weights) {
   const uint64_t baseline = backend.memoryStats().allocatedBytes;
   const auto cache = [&](ops::Projection &projection, uint32_t layer, const char *name) {
     ops::BlockWeights blocks = projection.blocks();
     for (ops::QuantizedSegment &segment : blocks.segments) {
       if (segment.isFloat() || segment.prefillHalf) continue;
-      const uint64_t bytes = ops::ggufPrefillCacheBytes(segment);
-      if (bytes > budgetBytes - weights.ffnCacheAllocatedBytes) continue;
       const ops::QuantizedSegment source = segment;
       segment.prefillHalf = images.loadAuxiliary(
           "target/layer-" + std::to_string(layer) + "/" + name + "-prefill-fp16",
           ops::ggufPrefillCacheBytes(source),
-          [&backend, source, trace = projection.ffn.trace](std::span<uint8_t>, const metal::MetalBuffer &destination) {
-            ops::writeGgufPrefillCache(backend, source, destination, trace);
+           [&backend, source](std::span<uint8_t>, const metal::MetalBuffer &destination) {
+             ops::writeGgufPrefillCache(backend, source, destination);
           });
       weights.ffnCacheAllocatedBytes += segment.prefillHalf.allocatedBytes();
-      if (weights.ffnCacheAllocatedBytes > budgetBytes)
-        throw std::runtime_error("actual FFN cache allocation exceeds its limit");
     }
     ops::Projection cached(projection.outputSize, projection.inputSize, std::move(blocks));
     cached.destination = projection.destination;
     cached.rotation = projection.rotation;
-    cached.ffn = projection.ffn;
     projection = std::move(cached);
   };
   for (uint32_t i = 0; i < weights.layers.size(); ++i) {
@@ -78,15 +73,15 @@ void buildPrefillCache(metal::MetalBackend &backend, WeightImages &images, Weigh
   weights.actualAllocatedBytes += bytes;
 }
 
-void buildQwen3_5_0_8BPrefillCache(metal::MetalBackend &backend, WeightImages &images, Qwen3_5_0_8BWeights &weights, uint64_t budgetBytes) {
-  buildPrefillCache(backend, images, weights, budgetBytes);
+void buildQwen3_5_0_8BPrefillCache(metal::MetalBackend &backend, WeightImages &images, Qwen3_5_0_8BWeights &weights) {
+  buildPrefillCache(backend, images, weights);
 }
 
-void buildQwen3_5_4BPrefillCache(metal::MetalBackend &backend, WeightImages &images, Qwen3_5_4BWeights &weights, uint64_t budgetBytes) {
-  buildPrefillCache(backend, images, weights, budgetBytes);
+void buildQwen3_5_4BPrefillCache(metal::MetalBackend &backend, WeightImages &images, Qwen3_5_4BWeights &weights) {
+  buildPrefillCache(backend, images, weights);
 }
-void buildQwen3_5_4BPrefillCache(metal::MetalBackend &backend, WeightImages &images, Qwen3_5_4BDFlashWeights &weights, uint64_t budgetBytes) {
-  buildPrefillCache(backend, images, weights, budgetBytes);
+void buildQwen3_5_4BPrefillCache(metal::MetalBackend &backend, WeightImages &images, Qwen3_5_4BDFlashWeights &weights) {
+  buildPrefillCache(backend, images, weights);
 }
 
 } // namespace splash::model

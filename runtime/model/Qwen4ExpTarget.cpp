@@ -342,8 +342,13 @@ void Qwen4ExpTarget::addLoopProjection(PrefillStep &step, metal::MetalBuffer inp
   const auto segment = [](const ops::Projection &projection) -> const ops::QuantizedSegment & {
     return projection.blocks().segments.front();
   };
+  const bool quantize = ops::explicitQuantizedActivations(linear.activationPrecision());
+  if (quantize)
+    ops::addQuantizedProjectionInput(step.graph, input, input, down.inputSize, step.rows, step.rows);
   ops::addGgufFloat(step.graph, std::move(input), segment(down), step.scratch.low, step.rows, down.outputSize, 0,
                     ops::FloatOutput::BFloat16, linear.floatPlan(step.rows, segment(down)));
+  if (quantize)
+    ops::addQuantizedProjectionInput(step.graph, step.scratch.low, step.scratch.low, up.inputSize, step.rows, step.rows);
   ops::addGgufFloat(step.graph, step.scratch.low, segment(up), step.scratch.loopDelta, step.rows, up.outputSize, 0,
                     ops::FloatOutput::Float32, linear.floatPlan(step.rows, segment(up)));
 }
@@ -458,8 +463,20 @@ std::vector<ops::AttentionBlocks> Qwen4ExpTarget::addPrefillQsa(PrefillStep &ste
       ops::BlockIndexer::addPending(step.graph, keys, pending, steps_.qsaPending(capture.auxiliary, layer),
                                     rows.firstPosition, capture.row);
     if (!ops::BlockIndexer::sparse(rows.firstPosition, sequence.rows, topBlocks)) continue;
-    ops::BlockIndexer::addSelect(step.graph, u16Rows(h.qsaQueries, sequence, queryWidth), h.qsaScores, h.scoreRows,
-                                 rowsOf<uint32_t>(h.qsaMask, sequence.rowBegin, sequence.rows, h.maskWords), rows);
+    // Pack the scratch buffer to the sequence's actual complete blocks (32-float
+    // aligned) so short/medium prefills score larger row batches (often 1 pass)
+    // inside the same capped score scratch without inflating fixed memory.
+    ops::IndexerSequence selectRows = rows;
+    const uint32_t complete = static_cast<uint32_t>(ops::BlockIndexer::completeBlocks(rows.firstPosition, rows.rows));
+    const uint32_t activeStride = std::min(h.scoreStride, std::max<uint32_t>(32u, (complete + 31u) & ~31u));
+    const uint64_t scoreCapacity = uint64_t{h.scoreRows} * h.scoreStride;
+    const uint32_t fitRows =
+        static_cast<uint32_t>(scoreCapacity / activeStride / BLOCK_INDEXER_SCORE_ROWS * BLOCK_INDEXER_SCORE_ROWS);
+    const uint32_t activeRows = std::max<uint32_t>(1u, std::min(sequence.rows, std::max(h.scoreRows, fitRows)));
+    selectRows.scoreStride = activeStride;
+    ops::BlockIndexer::addSelect(step.graph, u16Rows(h.qsaQueries, sequence, queryWidth), h.qsaScores, activeRows,
+                                 rowsOf<uint32_t>(h.qsaMask, sequence.rowBegin, sequence.rows, h.maskWords),
+                                 selectRows);
     blocks[index] = {h.qsaLists, h.qsaListCounts, h.listStride, lists};
     sparseRows.push_back({static_cast<uint32_t>(index), sequence.rows, rows.firstPosition, lists});
     lists += step.attention->sequences()[index].lists();

@@ -32,7 +32,6 @@ using namespace metal;
 #define SPLASH_STORE_MAXIMA_int8_t(HeadDim) threadgroup float maxima[2 * ((HeadDim) / 32)];
 #define SPLASH_STORE_MAXIMA_bfloat(HeadDim) threadgroup float *maxima = nullptr;
 #define SPLASH_STORE_MAXIMA_uchar(HeadDim) threadgroup float maxima[(HeadDim) / 32];
-#define SPLASH_STORE_MAXIMA_SplashQ4Block(HeadDim) threadgroup float *maxima = nullptr;
 #define SPLASH_STORE_MAXIMA_SplashKvNvfp4(HeadDim) threadgroup float *maxima = nullptr;
 
 // The largest magnitude of each of the threadgroup's two values, keys' first
@@ -75,9 +74,9 @@ __attribute__((always_inline)) inline void splash_store_kv_slot(
   const SplashKvPageTensors<CacheElement> slab =
       SplashKvAddressing<KVHeads, HeadDim, CacheElement>(kv, head).page(page);
   const uint page_token = (sequence.committed_tokens + row) % SplashKvPageTokens;
-  if constexpr (is_same<CacheElement, uchar>::value || is_same<CacheElement, SplashQ4Block>::value) {
-    // Q4H's rows pack adjacent signed nibbles and its scale per (head, token);
-    // Q4_0's a 32-value block with its half scale inline (kv_codec.h).
+  if constexpr (is_same<CacheElement, uchar>::value) {
+    // Q4H's rows pack adjacent signed nibbles and a scale per (head, token)
+    // (kv_codec.h).
     splash_kv_store_row<CacheElement, ValuesTokenMajor, HeadDim>(slab, key, maxima, false, page_token, dimension, simd_lane, simd_group);
     threadgroup_barrier(mem_flags::mem_threadgroup);
     splash_kv_store_row<CacheElement, ValuesTokenMajor, HeadDim>(slab, value, maxima, true, page_token, dimension, simd_lane, simd_group);

@@ -176,12 +176,12 @@ class OptionReportTests(unittest.TestCase):
         )
         # The app offers the KV formats supported by each family's kernels.
         element = {"int8", "bf16"}
-        dense = element | {"q4h", "q4_0", "q4_0_unrotated"}
+        dense = element | {"q4h"}
         formats = dict.fromkeys(UNUSABLE, dense)
         for name in ("Flint", "Inkling-2-Mini", "Julia-1", "Laya"):
             formats[name] = element
         formats["Qwen3.8-Flash-Next"] = element | {"q4h"}
-        formats["Qwen4-35B-A3B"] = element | {"nvfp4"}
+        formats["Qwen4-35B-A3B"] = element | {"nvfp4", "q4h"}
         self.assertEqual(
             {name: set(family["kv_formats"]) for name, family in report.items()},
             formats,

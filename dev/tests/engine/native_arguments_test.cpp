@@ -35,14 +35,14 @@ std::filesystem::path modelConfigs;
 // the assembly's record and configurations of a supported MLX model.
 class ModelDirectory final {
 public:
-  explicit ModelDirectory(std::string_view family = "qwen3.8-27b") {
+  explicit ModelDirectory(std::string_view family = "qwen3.8-27b", std::string_view config = "config.json") {
     for (const char *directory : {"target", "draft"})
       std::filesystem::create_directory(path() / directory);
     test::writeFile(path() / "model.json",
                     R"({"version":1,"model":"mlx-community/Qwen3.8-27B-4bit",)"
                     R"("target_format":"mlx-affine","vision_format":"none"})");
     const std::filesystem::path configs = modelConfigs / family;
-    std::filesystem::copy_file(configs / "config.json", path() / "config.json");
+    std::filesystem::copy_file(configs / config, path() / "config.json");
     std::filesystem::copy_file(configs / "draft" / "config.json", path() / "draft" / "config.json");
   }
 
@@ -109,36 +109,19 @@ void testTargetOnlyModelDirectory() {
   require(arguments.model.family() == "Qwen3.5-4B" && !arguments.model.hasDraft() &&
               arguments.maxContext == 33792 && !std::filesystem::exists(root.path() / "draft"),
           "ordinary 4B startup must accept its real assembly without a draft directory");
-  require(arguments.ffnLoading.mode == model::FfnWeightMode::FullFp16,
-          "ordinary startup changed the existing FFN cache default");
   for (const char *setting : {"on", "off"}) {
-    const auto read = parseCommand({"serve-native", root.path().string(), "auto", "auto",
-                                   "--experimental-quantized-ffn", setting});
-    require(read.ffnLoading.mode == (std::string_view(setting) == "on"
-                ? model::FfnWeightMode::Quantized : model::FfnWeightMode::FullFp16) &&
-            read.ffnLoading.variant == ops::FfnPrefillVariant::Baseline &&
-            read.ffnLoading.budgetBytes == 0 && !read.ffnLoading.trace,
-            "experimental FFN switch lost its mode or enabled another experiment");
+    rejects([&] {
+      static_cast<void>(parseCommand({"serve-native", root.path().string(), "auto", "auto",
+                                      "--experimental-quantized-ffn", setting}));
+    }, "unexpected argument --experimental-quantized-ffn", "the removed FFN switch was accepted");
   }
   std::filesystem::create_directory(root.path() / "draft");
   std::filesystem::copy_file(modelConfigs / "qwen3.5-4b/draft/config.json",
                              root.path() / "draft/config.json");
   test::writeFile(root.path() / "model.json",
       R"({"version":1,"model":"local/qwen4b","target_format":"gguf","vision_format":"none"})");
-  const auto draft = parseCommand({"serve-native", root.path().string(), "auto", "auto",
-                                  "--experimental-quantized-ffn", "on"});
-  require(draft.model.hasDraft() && draft.ffnLoading.mode == model::FfnWeightMode::Quantized,
-          "experimental FFN did not support 4B with Standard DFlash");
-  std::filesystem::remove_all(root.path() / "draft");
-  test::writeFile(root.path() / "model.json",
-      R"({"version":1,"model":"local/qwen4b","target_format":"gguf","vision_format":"none","sources":{"draft":null}})");
-  test::writeFile(root.path() / "config.json",
-      R"({"text_config":{"model_type":"qwen3_5_text","hidden_size":2560,"max_position_embeddings":262144,"num_attention_heads":16,"num_key_value_heads":4,"head_dim":256,"num_hidden_layers":32,"vocab_size":248320},)"
-      R"("decision_config":{"type":"kev","head_size":512,"temperatures":{"choice":1,"score":1,"noul":1},"chat_template":"test"}})");
-  rejects([&] {
-    static_cast<void>(parseCommand({"serve-native", root.path().string(), "auto", "auto",
-                                    "--experimental-quantized-ffn", "on"}));
-  }, "only supports Qwen3.5-4B generation", "experimental FFN accepted a Kev decision model");
+  const auto draft = parseCommand({"serve-native", root.path().string(), "auto", "auto"});
+  require(draft.model.hasDraft(), "4B startup must accept Standard DFlash");
 }
 
 void testServerCommandLines(const char *path) {
@@ -174,8 +157,6 @@ void testServerCommandLines(const char *path) {
        }},
       {"bf16", [](NativeArguments &read) { read.kvFormat = kv::Format::BFloat16; }},
       {"q4h", [](NativeArguments &read) { read.kvFormat = kv::Format::Int4Hadamard; }},
-      {"q4_0", [](NativeArguments &read) { read.kvFormat = kv::Format::Q4_0Hadamard; }},
-      {"q4_0_unrotated", [](NativeArguments &read) { read.kvFormat = kv::Format::Q4_0Unrotated; }},
       {"nvfp4", [](NativeArguments &read) { read.kvFormat = kv::Format::Nvfp4; }},
       {"disk_bf16",
        [](NativeArguments &read) {
@@ -219,12 +200,6 @@ void testServerCommandLines(const char *path) {
         read.aneFfn.recovery.enabled = true; read.aneFfn.recovery.maximumPowerPercent = 50;
         read.aneFfn.powerReference = {ane::PowerReferenceSetting::Mode::Manual, 6};
       }},
-      {"lookup", [](NativeArguments &read) { read.optionalFeatures.promptLookup = true; read.optionalFeatures.lookupMinimumMatch = 3; }},
-      {"compact", [](NativeArguments &read) {
-        read.optionalFeatures.compactDraftHead = true; read.optionalFeatures.compactCapacity = 65536;
-        read.optionalFeatures.compactRanking = "/tmp/ranking";
-      }},
-      {"fast_topk", [](NativeArguments &read) { read.optionalFeatures.fastTopK = true; }},
       {"features_off", [](NativeArguments &) {}},
       {"recalibrate_ane", [](NativeArguments &read) { read.recalibrateAne = true; }},
       {"activations_bf16",
@@ -297,7 +272,6 @@ void testServerCommandLines(const char *path) {
            read.cacheHistorySpacingTokens == meant.cacheHistorySpacingTokens &&
            read.persistentCache == meant.persistentCache && read.cacheRoot == meant.cacheRoot &&
            read.kvFormat == meant.kvFormat && read.stateFormat == meant.stateFormat &&
-           read.ffnLoading.mode == meant.ffnLoading.mode &&
            read.exactCachedStates == meant.exactCachedStates &&
            read.decodeShare == meant.decodeShare && read.decodeGapMilliseconds == meant.decodeGapMilliseconds &&
            read.gpuSharePercent == meant.gpuSharePercent &&
@@ -313,12 +287,6 @@ void testServerCommandLines(const char *path) {
             read.aneFfn.recovery.maximumPowerPercent == meant.aneFfn.recovery.maximumPowerPercent &&
             read.aneFfn.powerReference.mode == meant.aneFfn.powerReference.mode &&
             read.aneFfn.powerReference.manualWatts == meant.aneFfn.powerReference.manualWatts &&
-            read.optionalFeatures.promptLookup == meant.optionalFeatures.promptLookup &&
-            read.optionalFeatures.compactDraftHead == meant.optionalFeatures.compactDraftHead &&
-            read.optionalFeatures.fastTopK == meant.optionalFeatures.fastTopK &&
-            read.optionalFeatures.lookupMinimumMatch == meant.optionalFeatures.lookupMinimumMatch &&
-            read.optionalFeatures.compactCapacity == meant.optionalFeatures.compactCapacity &&
-            read.optionalFeatures.compactRanking == meant.optionalFeatures.compactRanking &&
             read.pleMemory == meant.pleMemory && read.pleFileCache == meant.pleFileCache &&
             read.expertMemory == meant.expertMemory &&
             read.sparseKvMemory == meant.sparseKvMemory && read.kvSpillAlways == meant.kvSpillAlways &&
@@ -350,10 +318,7 @@ void testNeuralEngine() {
           "--ane did not reach the arguments as given");
 }
 
-// Activations may round to int8 under --activations auto and stay bf16 under
-// --activations bf16; without the option the arguments name neither, and the
-// model's family gives its default (ModelDescriptor::activations). q4h uses
-// the BF16 policy outside attention and requires Q4H KV.
+// Explicit projection activation precision and KV precision are independent.
 void testActivations() {
   const ModelDirectory model;
   require(!parse(model, {"auto", "auto"}).int8Activations &&
@@ -363,14 +328,16 @@ void testActivations() {
               parse(model, {"auto", "auto", "--activations", "bf16"}).int8Activations == ops::Int8Activations::Off &&
               parse(model, {"auto", "auto", "--activations", "bf16"}).activations == ops::ActivationPrecision::Bf16,
           "--activations did not reach the arguments as given");
-  const ModelDirectory moe("qwen3.6-35b-a3b");
-  const auto q4h = parse(moe, {"auto", "auto", "--activations", "q4h", "--kv-format", "q4h"});
-  require(q4h.activations == ops::ActivationPrecision::Query4,
-          "--activations q4h did not select four-bit queries");
-  rejects([&] { (void)parse(moe, {"auto", "auto", "--activations", "q4h"}); },
-          "requires --kv-format q4h", "four-bit queries accepted INT8 KV");
-  rejects([&] { (void)parse(model, {"auto", "auto", "--activations", "q4h", "--kv-format", "q4h"}); },
-          "only supports Qwen3.6-35B-A3B", "four-bit queries accepted an unsupported family");
+  const ModelDirectory sparse("qwen4-35b-a3b", "mlx-config.json");
+  for (const char *kv : {"q4h", "int8", "bf16"})
+    for (const auto &entry : {std::pair{"int8", ops::ActivationPrecision::Int8},
+                              std::pair{"bf16", ops::ActivationPrecision::Bf16}}) {
+      const auto args = parse(sparse, {"auto", "auto", "--activations", entry.first, "--kv-format", kv});
+      require(args.activations == entry.second && splash::kv::formatName(args.kvFormat) == kv,
+              "Qwen4-35B-A3B lost an activation or KV format");
+    }
+  rejects([&] { (void)parse(model, {"auto", "auto", "--activations", "int8"}); },
+          "supports Qwen4-35B-A3B", "int8 activations accepted an unsupported family");
 }
 
 // --verify-rows auto, which the server never writes, is the engine's rule.
@@ -457,16 +424,10 @@ void testRefusals() {
   refuses({"auto", "auto", "--idle-sleep", "never"},
           "--idle-sleep requires prevent or allow");
   refuses({"auto", "auto", "--ane", "gpu"}, "--ane requires on or off");
-  for (const char *option : {"--ane-power-recovery", "--prompt-lookup", "--compact-draft-head", "--fast-topk",
-                              "--experimental-quantized-ffn"}) {
+  for (const char *option : {"--ane-power-recovery"}) {
     refuses({"auto", "auto", option, "1"}, std::string(option) + " requires on or off");
     refuses({"auto", "auto", option}, std::string(option) + " requires on or off");
   }
-  refuses({"auto", "auto", "--experimental-quantized-ffn", "on"},
-          "only supports Qwen3.5-4B generation");
-  require(parse(model, {"auto", "auto", "--experimental-quantized-ffn", "off"}).ffnLoading.mode ==
-              model::FfnWeightMode::FullFp16,
-          "experimental FFN off rejected the existing 27B path");
   for (const char *option : {"--ane-ffn-share", "--ane-recovery-idle-watts", "--ane-recovery-max-power-percent"})
     for (const char *value : {"-1", "nan", "inf", "bad", ""})
       refuses({"auto", "auto", option, value}, option);
@@ -480,14 +441,12 @@ void testRefusals() {
     refuses({"auto", "auto", "--ane-power-reference", value}, "--ane-power-reference");
   refuses({"auto", "auto", "--ane-power-recovery", "on", "--ane-recovery-max-power-percent", "50"},
           "requires --ane-power-reference");
-  for (const char *value : {"1", "5", "3x", ""})
-    refuses({"auto", "auto", "--prompt-lookup-min-match", value}, "--prompt-lookup-min-match");
-  for (const char *value : {"256", "33000", "98305", "65536x", ""})
-    refuses({"auto", "auto", "--compact-draft-capacity", value}, "--compact-draft-capacity");
-  refuses({"auto", "auto", "--compact-draft-ranking"}, "--compact-draft-ranking requires a file");
+  for (const char *option : {"--compact-draft-head", "--compact-draft-capacity", "--compact-draft-ranking",
+                             "--prompt-lookup", "--prompt-lookup-min-match", "--fast-topk"})
+    refuses({"auto", "auto", option, "off"}, std::string("unexpected argument ") + option);
   refuses({"auto", "auto", "--ane-calibration", "on"}, "--ane-calibration requires again");
-  for (const char *value : {"on", "off", "BF16", ""})
-    refuses({"auto", "auto", "--activations", value}, "--activations requires auto, bf16 or q4h");
+  for (const char *value : {"on", "off", "BF16", "q4h", ""})
+    refuses({"auto", "auto", "--activations", value}, "--activations requires auto, bf16 or int8");
   for (const char *value : {"q8", "published", "16", "AUTO", "bf16", ""})
     refuses({"auto", "auto", "--weights", value}, "--weights requires original or auto");
   for (const char *requests : {"0", "65", "-1", "eight", ""})
@@ -614,9 +573,7 @@ int main(int argc, char **argv) {
     testTargetOnlyModelDirectory();
     testServerCommandLines(argv[1]);
     for (const char *name : {"SPLASH_ANE_POWER_RECOVERY", "SPLASH_ANE_POWER_REFERENCE",
-                             "SPLASH_ANE_RECOVERY_IDLE_WATTS", "SPLASH_ANE_RECOVERY_MAX_POWER_PERCENT",
-                             "SPLASH_PROMPT_LOOKUP", "SPLASH_COMPACT_DRAFT_HEAD", "SPLASH_FAST_TOPK",
-                             "SPLASH_PROMPT_LOOKUP_MIN_MATCH", "SPLASH_COMPACT_DRAFT_CAPACITY"})
+                             "SPLASH_ANE_RECOVERY_IDLE_WATTS", "SPLASH_ANE_RECOVERY_MAX_POWER_PERCENT"})
       setenv(name, "invalid", 1);
     testServerCommandLines(argv[1]);
     testNeuralEngine();

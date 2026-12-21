@@ -92,7 +92,6 @@ MODEL_MECHANISM_WORDS = (
 ENGINE_MODEL_BOUNDARY = frozenset(
     {
         "model/Model.hpp",
-        "model/OptionalFeatures.hpp",
         "model/CommandCost.hpp",
         "model/ElasticPool.hpp",
         "model/LatencyHistogram.hpp",

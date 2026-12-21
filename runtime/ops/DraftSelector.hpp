@@ -66,11 +66,6 @@ struct DraftSelectorBuffers final {
   metal::MetalBuffer treeRows;
   metal::MetalBuffer laneRows;
   metal::MetalBuffer verifySources;
-  // Ghost's compact draft head: partial candidate ids index this mapping of
-  // compact columns to target tokens, of which the first compactValidRows
-  // hold a token.
-  metal::MetalBuffer compactMapping{};
-  uint32_t compactVocabulary = 0, compactValidRows = 0;
 };
 
 // The estimate of a draft step of probability q at proposal position p:

@@ -14,7 +14,7 @@
 using namespace metal;
 using namespace mpp::tensor_ops;
 
-// Paged attention over INT8, BF16, q4h or standard Q4_0 KV. INT8 has one fp32 scale per
+// Paged attention over INT8, BF16 or q4h KV. INT8 has one fp32 scale per
 // (token, KV head); BF16 reads the stored values directly. The preceding
 // store writes each row's K/V to its row's slot: a prompt row's is final, a
 // decode tree row's is its own row of the block, whose accepted path a commit
@@ -336,7 +336,7 @@ inline void splash_attention_page_softmax(
 // dimensions each, so each returns its own row's scale: NaN for a row holding
 // an infinity or a NaN, whose scores are then NaN, as with bf16 queries.
 // Lanes past those of M rows return 0.
-template <uint M, uint HeadDim, bool Q4 = false>
+template <uint M, uint HeadDim>
 inline float splash_attention_query_codes(device const bfloat *queries, device int8_t *codes,
                                           uint thread_index) {
   constexpr uint LanesPerRow = SplashAttentionLanesPerRow;
@@ -360,23 +360,11 @@ inline float splash_attention_query_codes(device const bfloat *queries, device i
   finite &= simd_shuffle_xor(finite, 1);
   finite &= simd_shuffle_xor(finite, 2);
   device char4 *target = reinterpret_cast<device char4 *>(codes + first);
-  if constexpr (Q4) {
-    // Quantize to signed four-bit values. Widen their storage to int8 for
-    // Metal's INT8 x packed INT4 matrix product, retaining the four-bit scale.
-    const bool coded = finite && maximum > 0x1p-100f;
-    const float scale = coded ? precise::divide(maximum, 7.0f) : 0.0f;
-    const float inverse = coded ? precise::divide(7.0f, maximum) : 0.0f;
+  const Int8Block block = int8_activation_block(maximum);
 #pragma unroll
-    for (uint i = 0; i < Quarter / 4; ++i)
-      target[i] = coded ? char4(clamp(rint(float4(source[i]) * inverse), -7.0f, 7.0f)) : char4(0);
-    return as_type<float>(int8_activation_bits(scale, finite != 0));
-  } else {
-    const Int8Block block = int8_activation_block(maximum);
-#pragma unroll
-    for (uint i = 0; i < Quarter / 4; ++i)
-      target[i] = char4(int8_activation_code(float4(source[i]), block.inverse));
-    return as_type<float>(int8_activation_bits(block.scale, finite != 0));
-  }
+  for (uint i = 0; i < Quarter / 4; ++i)
+    target[i] = char4(int8_activation_code(float4(source[i]), block.inverse));
+  return as_type<float>(int8_activation_bits(block.scale, finite != 0));
 }
 
 // One tile over its split's pages, whose K/V (INT8 with their scales, or
@@ -403,18 +391,17 @@ inline void splash_paged_attention_tile(
     threadgroup float *scores, threadgroup bfloat *probabilities,
     threadgroup float *row_max, threadgroup float *row_sum,
     threadgroup float *previous_scale, threadgroup atomic_uint *rescale,
-    SplashAttentionTree tree, uint thread_index, threadgroup bfloat *stage) {
+    SplashAttentionTree tree, uint thread_index) {
   constexpr ushort M = RowsPerTile * QueryHeadsPerKVHead;
-  constexpr bool Blocked4 = is_same<CacheElement, SplashQ4Block>::value;
   constexpr bool Packed4 = is_same<CacheElement, uchar>::value;
   // The page loop reads a format of one element a dimension, or a packed one
-  // through its codec (kv_codec.h): q4h's adjacent nibbles and Q4_0's blocks.
-  static_assert(splash_kv_element_per_dimension<CacheElement>() || Packed4 || Blocked4,
+  // through its codec (kv_codec.h): q4h's adjacent nibbles.
+  static_assert(splash_kv_element_per_dimension<CacheElement>() || Packed4,
                 "the page loop reads one element a dimension or a packed format");
   constexpr bool Quantized = SplashKvFormat<CacheElement>::TokenScales;
   constexpr ushort N = SplashKvPageTokens;
   constexpr ushort D = HeadDim;
-  constexpr bool TokenMajorV = Packed4 || Blocked4;
+  constexpr bool TokenMajorV = Packed4;
   constexpr uint VK = TokenMajorV ? D : N, VN = TokenMajorV ? N : D;
   const bool in_tree = tree.rows != nullptr;
   uint visible_tokens = committed_tokens + active_rows;
@@ -428,15 +415,14 @@ inline void splash_paged_attention_tile(
   if (page_begin >= pages)
     return;
   uint page_end = min(pages, page_begin + per_split);
-  static_assert(is_same<CacheElement, int8_t>::value || Packed4 || !Int8Queries,
-                "INT8 queries take INT8 keys, or packed q4h keys");
+  static_assert(is_same<CacheElement, int8_t>::value || !Int8Queries);
   using QueryElement = conditional_t<Int8Queries, int8_t, bfloat>;
   using Score = conditional_t<Int8Queries, int, float>;
   device QueryElement *queries;
   float score_scale = splash_attention_scale<HeadDim>();
   if constexpr (Int8Queries) {
     queries = reinterpret_cast<device int8_t *>(partials + slot * M * D);
-    score_scale *= splash_attention_query_codes<M, HeadDim, Packed4>(tile_queries, queries, thread_index);
+    score_scale *= splash_attention_query_codes<M, HeadDim>(tile_queries, queries, thread_index);
   } else {
     queries = tile_queries;
   }
@@ -461,8 +447,8 @@ inline void splash_paged_attention_tile(
   auto st = tensor(page_score_tile, dextents<int, 2>{N, M}, array<int, 2>{1, N});
   auto pt = tensor(probabilities, dextents<int, 2>{N, M}, array<int, 2>{1, N});
   auto p0 = pt.slice<N, M>(0, 0);
-  auto key_type = splash_kv_key_operand<CacheElement, HeadDim>(static_cast<device CacheElement *>(nullptr), stage);
-  auto value_type = splash_kv_value_operand<CacheElement, HeadDim>(static_cast<device CacheElement *>(nullptr), stage);
+  auto key_type = splash_kv_key_operand<CacheElement, HeadDim>(static_cast<device CacheElement *>(nullptr));
+  auto value_type = splash_kv_value_operand<CacheElement, HeadDim>(static_cast<device CacheElement *>(nullptr));
   const SplashKvAddressing<KVHeads, HeadDim, CacheElement> addressing(kv, kv_head);
   auto q0 = qt.template slice<D, M>(0, 0);
   auto k0 = key_type.template slice<D, N>(0, 0);
@@ -495,19 +481,8 @@ inline void splash_paged_attention_tile(
     const SplashKvPageTensors<CacheElement> tensors =
         addressing.page(page_table[page]);
     uint token_start = page * N;
-    if constexpr (Blocked4) {
-      // Each payload byte supplies two dimensions; load its scale once.
-      for (uint i = thread_index; i < D * N / 2; i += 256) {
-        uint element = i / 16 * 32 + i % 16;
-        bfloat2 pair = token_start + element / D < visible_tokens
-            ? splash_q4_0_pair(tensors.keys + i / 16, i % 16) : bfloat2(bfloat(0.0f));
-        stage[element] = pair.x;
-        stage[element + 16] = pair.y;
-      }
-      threadgroup_barrier(mem_flags::mem_threadgroup);
-    }
-    auto kt = splash_kv_key_operand<CacheElement, HeadDim>(tensors.keys, stage);
-    auto vt = splash_kv_value_operand<CacheElement, HeadDim>(tensors.values, stage);
+    auto kt = splash_kv_key_operand<CacheElement, HeadDim>(tensors.keys);
+    auto vt = splash_kv_value_operand<CacheElement, HeadDim>(tensors.values);
     device const float *key_scales = tensors.key_scales;
     device const float *value_scales = tensors.value_scales;
 
@@ -541,17 +516,6 @@ inline void splash_paged_attention_tile(
         auto coordinates = running.get_multidimensional_index(index);
         running[index] *= previous_scale[coordinates[1]];
       }
-    }
-    if constexpr (Blocked4) {
-      // Keep the local V tile token-major; TensorOps consumes this layout directly.
-      for (uint i = thread_index; i < D * N / 2; i += 256) {
-        uint element = i / 16 * 32 + i % 16;
-        bfloat2 pair = token_start + element / D < visible_tokens
-            ? splash_q4_0_pair(tensors.values + i / 16, i % 16) : bfloat2(bfloat(0.0f));
-        stage[element] = pair.x;
-        stage[element + 16] = pair.y;
-      }
-      threadgroup_barrier(mem_flags::mem_threadgroup);
     }
     auto vs = vt.template slice<VK, VN>(0, 0);
     pv.run(p0, vs, running);

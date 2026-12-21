@@ -20,11 +20,11 @@
 
 namespace splash::ops {
 
-// Ghost's opt-in activation precision: auto selects INT8 paths where the
-// device offers them, bf16 keeps them off, and q4h additionally scores dense
-// Q4H attention queries as INT4.
-enum class ActivationPrecision : uint8_t { Auto, Bf16, Query4 };
 [[nodiscard]] std::optional<ActivationPrecision> parseActivationPrecision(std::string_view value);
+[[nodiscard]] constexpr std::string_view activationPrecisionName(ActivationPrecision value) noexcept {
+  if (value == ActivationPrecision::Int8) return "int8";
+  return value == ActivationPrecision::Auto ? "auto" : "bf16";
+}
 
 // The kernels whose choice a decode step's rows move, where a target's
 // layers run them (ExecutionPlans::decodeRowClasses), beside its projections'
@@ -51,13 +51,12 @@ struct DecodeRowKernels final {
 class ExecutionPlans final {
 public:
   explicit ExecutionPlans(const DeviceCapabilities &device, Int8Activations int8Activations);
-  ExecutionPlans(const DeviceCapabilities &device, Int8Activations int8Activations, bool q4hQueries);
   ExecutionPlans(const DeviceCapabilities &device, ActivationPrecision activations);
   // A prefill chunk's plans, and a decode step's, which take no int8 prefill
   // path whatever its rows (StepKind).
   [[nodiscard]] const Linear &linear() const noexcept { return linear_; }
   [[nodiscard]] const Linear &decodeLinear() const noexcept { return decodeLinear_; }
-  [[nodiscard]] bool q4hQueries() const noexcept { return q4hQueries_; }
+  [[nodiscard]] ActivationPrecision activationPrecision() const noexcept { return linear_.activationPrecision(); }
   // A DFlash2 draft's plans: linear()'s in bf16 activations
   // (Int8Activations::Off), so no prefill chunk runs the int8 prefill tile.
   // The draft's prefill gains nothing from it, while its context projection,
@@ -170,7 +169,6 @@ private:
   Linear decodeLinear_;
   Linear draftLinear_;
   Linear draftDecodeLinear_;
-  bool q4hQueries_;
 };
 
 } // namespace splash::ops

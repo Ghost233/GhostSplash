@@ -308,9 +308,6 @@ struct DFlashDraftStep final {
   ops::DraftVocabulary vocabulary;
   std::array<uint8_t, ExecutionLimits::maximumBatchWidth> order{};
   std::array<uint32_t, kVocabularies> holding{};
-  const ops::Projection *compactHead = nullptr;
-  metal::MetalBuffer compactMapping{};
-  uint32_t compactValidRows = 0;
 };
 
 // Builds the draft layer graph and its proposal selection

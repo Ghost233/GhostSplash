@@ -249,8 +249,8 @@ void LinearPlan::requireConfiguration() const {
     throw std::invalid_argument(
         "only a staged block plan in bf16 activations, a gate/up pair's in two passes, holds whole 8 rows");
   if (workload_.epilogue == LinearEpilogue::HyperLow && c.tile != LinearTile::GgufColumn &&
-      c.tile != LinearTile::GgufMatrix)
-    throw std::invalid_argument("only the column and matrix block tiles run the hyper-connection low step");
+      c.tile != LinearTile::GgufMatrix && c.tile != LinearTile::GgufPrefillInt8)
+    throw std::invalid_argument("the hyper-connection low step requires a column, matrix or INT8 prefill tile");
   if (workload_.epilogue == LinearEpilogue::HyperMix &&
       ((c.tile != LinearTile::GgufColumn && c.tile != LinearTile::GgufMatrix && c.tile != LinearTile::GgufPrefill) ||
        c.splits != 1 || workload_.matrix.outputSize % (HYPER_CONNECTION_MAXIMUM_STREAMS * GGUF_TILE_COLUMNS)))
@@ -615,10 +615,7 @@ void Linear::addGgufStaged(metal::CommandGraph &graph, const LinearBuffers &b,
 }
 
 namespace {
-bool ffnCandidateFormat(uint32_t format) noexcept {
-  return format == GGUF_FMT_Q4K || format == GGUF_FMT_Q5K || format == GGUF_FMT_Q6K || format == GGUF_FMT_IQ4XS;
-}
-// The local single-tensor prefill kernels read the single-tensor view of
+// The local FP16 prefill cache kernel reads the single-tensor view of
 // GgufPrefillParams (input_size, rows, out_stride, out_offset), not the
 // upstream segmented view.
 GgufPrefillParams legacyPrefillParams(uint32_t inputSize, uint32_t rows, uint32_t outStride, uint32_t outOffset) {
@@ -629,45 +626,6 @@ GgufPrefillParams legacyPrefillParams(uint32_t inputSize, uint32_t rows, uint32_
   params.out_offset = outOffset;
   return params;
 }
-std::string leadingInputsInstance(const std::string &name) { return name + "_leading_inputs"; }
-}
-FfnPrefillKernel ffnPrefillKernel(const Projection &p, const LinearPlan &plan) noexcept {
-  if (p.ffn.role == FfnRole::None || p.ffn.variant == FfnPrefillVariant::Baseline || p.rotation ||
-      p.destination != FloatOutput::BFloat16 || p.blocks().segments.size() != 1 ||
-      plan.configuration().tile != LinearTile::GgufPrefill || plan.workload().rows < 64) return FfnPrefillKernel::Baseline;
-  const auto &segment = p.blocks().segments.front();
-  if (segment.isFloat() || segment.prefillHalf || !ffnCandidateFormat(segment.formatId)) return FfnPrefillKernel::Baseline;
-  if (p.ffn.variant == FfnPrefillVariant::Q4KGroupScale)
-    return segment.formatId == GGUF_FMT_Q4K ? FfnPrefillKernel::Q4KGroupScale : FfnPrefillKernel::Baseline;
-  return FfnPrefillKernel::M64N32;
-}
-bool ffnPrefillGateUpEligible(const SwiGluProjections &ffn, uint32_t rows) noexcept {
-  if (!ffn.gate || !ffn.up || rows < 64 || rows > SPLASH_PREFILL_TOKEN_BUDGET) return false;
-  const auto &g = *ffn.gate, &u = *ffn.up;
-  if (g.ffn.role != FfnRole::Gate || u.ffn.role != FfnRole::Up ||
-      g.ffn.variant != FfnPrefillVariant::FusedM64N32 || u.ffn.variant != FfnPrefillVariant::FusedM64N32 ||
-      g.rotation || u.rotation || g.planeInputs() || u.planeInputs() || g.shape() != u.shape() ||
-      g.blocks().segments.size() != 1 || u.blocks().segments.size() != 1) return false;
-  const auto &gs = g.blocks().segments.front(), &us = u.blocks().segments.front();
-  return !gs.prefillHalf && !us.prefillHalf && !gs.isFloat() && !us.isFloat() &&
-      gs.formatId == us.formatId && ffnCandidateFormat(gs.formatId);
-}
-bool Linear::addFfnPrefillGateUp(metal::CommandGraph &graph, const SwiGluProjections &ffn,
-                                 const PrefillFfnBuffers &b, uint32_t rows) const {
-  if (!ffnPrefillGateUpEligible(ffn, rows)) return false;
-  const auto &gate = *ffn.gate, &up = *ffn.up;
-  const auto &g = gate.blocks().segments.front(), &u = up.blocks().segments.front();
-  const auto selected = plan(up, rows, LinearEpilogue::UpWithGate);
-  requireSegmentPlanes(g, "fused prefill gate"); requireSegmentPlanes(u, "fused prefill up");
-  requireBytes(b.normalized, uint64_t{selected.storageRows()} * up.inputSize * 2, "fused FFN input");
-  requireBytes(b.intermediate, uint64_t{selected.storageRows()} * up.outputSize * 2, "fused FFN intermediate");
-  const size_t first = graph.dispatches().size();
-  graph.add(std::string("ffn_quant_fused_m64n32_") + u.name(),
-      {b.normalized, g.plane0, g.plane1Slot(), g.meta, u.plane0, u.plane1Slot(), u.meta, b.intermediate},
-      legacyPrefillParams(up.inputSize, rows, up.outputSize, 0),
-      {(rows + 255) / 256, up.outputSize / 32, 1}, {128, 1, 1});
-  if (up.ffn.trace) graph.attributeFrom(first, up.ffn.leadingView ? "target_ffn/prefill/ane_view" : "target_ffn/prefill/full", rows);
-  return true;
 }
 
 // The prefill tile, which runs plans of more rows than the decode tiles hold
@@ -678,8 +636,7 @@ bool Linear::addFfnPrefillGateUp(metal::CommandGraph &graph, const SwiGluProject
 // gate/up pair as a gate pass into the gate scratch and an up pass, weights
 // that outrun the device's memory on the shared stage (prefillSharesStage), a
 // hyper-connection mix's up projection with the mix (HyperMix) over tiles of
-// every stream's columns. Local opt-in FFN candidates run before it on the
-// single-tensor kernels, and FP16 prefill caches replace their segments.
+// every stream's columns.
 void Linear::addGgufPrefill(metal::CommandGraph &graph, const LinearBuffers &b,
                             const Projection &p, const LinearPlan &plan, const Projection *gate) const {
   const LinearWorkload w = plan.workload();
@@ -691,33 +648,6 @@ void Linear::addGgufPrefill(metal::CommandGraph &graph, const LinearBuffers &b,
     };
     addGgufPrefill(graph, {.input = b.input, .output = b.gateScratch}, *gate, pass(LinearEpilogue::None), nullptr);
     addGgufPrefill(graph, b, p, pass(LinearEpilogue::UpWithGate), nullptr);
-    return;
-  }
-  // Opt-in target FFN candidates keep the local single-tensor prefill kernels.
-  const auto candidate = ffnPrefillKernel(p, plan);
-  if (candidate != FfnPrefillKernel::Baseline) {
-    const char epilogue = epilogueSuffix(w.epilogue);
-    const auto &segment = p.blocks().segments.front();
-    std::vector<metal::MetalBuffer> bindings{b.input, segment.plane0, segment.plane1Slot(), segment.meta, b.output};
-    if (w.epilogue != LinearEpilogue::None) bindings.push_back(epilogueInput(b, w.epilogue));
-    const GgufPrefillParams params = legacyPrefillParams(k, w.rows, n, segment.columnOffset);
-    if (candidate == FfnPrefillKernel::Q4KGroupScale) {
-      // Keep this scalar candidate below the driver's per-buffer watchdog.
-      constexpr uint32_t sliceRows = 256;
-      for (uint32_t row = 0; row < w.rows; row += sliceRows) {
-        graph.add(std::string("ffn_q4k_group_scale_") + epilogue, bindings,
-            GgufQ4KGroupParams{{params, p.planeInputs() ? p.planeInputs() : k}, row},
-            {segment.outputSize, (std::min(sliceRows, w.rows - row) + GGUF_Q4K_GROUP_ROWS - 1) / GGUF_Q4K_GROUP_ROWS, 1}, {32, 1, 1});
-        if (row + sliceRows < w.rows) graph.endCommandBuffer();
-      }
-    } else {
-      std::string name = std::string("ffn_quant_m64n32_") + segment.name() + "_" + epilogue;
-      if (p.planeInputs())
-        graph.add(leadingInputsInstance(name), std::move(bindings), GgufPrefillLeadingParams{params, p.planeInputs()},
-            {(w.rows + 255) / 256, segment.outputSize / 32, 1}, {128, 1, 1});
-      else graph.add(name, std::move(bindings), params,
-            {(w.rows + 255) / 256, segment.outputSize / 32, 1}, {128, 1, 1});
-    }
     return;
   }
   const auto grid = [&](uint32_t columns, uint32_t wholeGroups) {
@@ -1113,7 +1043,7 @@ void Linear::addGgufFloatSegments(metal::CommandGraph &graph, const LinearBuffer
 bool Linear::takesHyperLow(const LinearPlan &plan, const Projection &p) noexcept {
   const LinearTile tile = plan.configuration().tile;
   const std::vector<QuantizedSegment> &segments = p.blocks().segments;
-  return (tile == LinearTile::GgufColumn || tile == LinearTile::GgufMatrix) &&
+  return (tile == LinearTile::GgufColumn || tile == LinearTile::GgufMatrix || tile == LinearTile::GgufPrefillInt8) &&
          plan.destination() == FloatOutput::BFloat16 &&
          std::none_of(segments.begin(), segments.end(), [](const QuantizedSegment &s) { return s.isFloat(); });
 }
@@ -1139,6 +1069,16 @@ bool Linear::takesHyperMix(const LinearPlan &plan, const Projection &p) noexcept
 
 FloatPlan Linear::floatPlan(uint32_t rows, const QuantizedSegment &segment) const noexcept {
   return selectFloatPlan(calibration_, rows, segment.outputSize, segment.formatId, segment.inputSize);
+}
+
+void addQuantizedProjectionInput(metal::CommandGraph &graph, const metal::MetalBuffer &input,
+                                 const metal::MetalBuffer &output, uint32_t width, uint32_t rows,
+                                 uint32_t storageRows) {
+  requireBytes(input, uint64_t{width} * rows * 2, "projection activation source");
+  requireBytes(output, uint64_t{width} * storageRows * 2, "projection activation scratch");
+  graph.add("projection_quantize_input", {input, output}, GgufProjectionActivationParams{width, rows},
+            {(width + GGUF_PREFILL_INT8_GROUP - 1) / GGUF_PREFILL_INT8_GROUP, storageRows, 1},
+            {GGUF_PREFILL_INT8_GROUP, 1, 1});
 }
 
 // GGUF_PREFILL_INT8_QUANTIZE_SIMDGROUPS pairs of groups of 64 inputs of

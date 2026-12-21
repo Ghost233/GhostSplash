@@ -1,7 +1,6 @@
 #pragma once
 
 #include "engine/AneFfnStartup.hpp"
-#include "model/OptionalFeatures.hpp"
 #include "engine/Engine.hpp"
 #include "engine/MemoryAudit.hpp"
 #include "engine/MemoryGovernor.hpp"
@@ -51,8 +50,6 @@ struct RuntimeFeatureSnapshot final {
   std::string drafter = "none";
   uint32_t draftLayers = 0, draftBlockSize = 0, draftTokens = 0;
   uint64_t ffnCacheBytes = 0;
-  bool experimentalQuantizedFfn = false;
-  model::OptionalFeatureReport optional;
 };
 
 struct StatusSample final {

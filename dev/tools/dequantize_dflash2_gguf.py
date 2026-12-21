@@ -20,6 +20,7 @@ from install.gguf import Metadata
 from .dequantize_coder390_dflash2 import bf16_bits
 
 SUPPORTED = {
+    GGMLQuantizationType.BF16,
     GGMLQuantizationType.F32,
     GGMLQuantizationType.Q4_K,
     GGMLQuantizationType.Q6_K,
@@ -64,12 +65,13 @@ def draft_config(source, target):
         raise ValueError("invalid draft target-layer indices")
     if config["hidden_size"] != target.positive(architecture + ".embedding_length"):
         raise ValueError("draft hidden size differs from target")
-    if (
-        source.require("dflash.attention.causal", bool)
-        or source.require("dflash.attention.sliding_window_pattern", list)
-        != [True] * config["num_hidden_layers"]
-    ):
-        raise ValueError("only noncausal DFlash2 with all sliding layers is supported")
+    causal = source.require("dflash.attention.causal", bool)
+    windows = source.require("dflash.attention.sliding_window_pattern", list)
+    if windows != [True] * config["num_hidden_layers"]:
+        raise ValueError("DFlash2 requires all sliding layers")
+    heads = (config["num_attention_heads"], config["num_key_value_heads"])
+    if causal and (architecture != "qwen4exp" or heads != (16, 2)):
+        raise ValueError("causal conversion requires Qwen4 with 16 query heads and 2 KV heads")
     flash = {
         name: source.positive("dflash." + name)
         for name in (
@@ -104,7 +106,7 @@ def draft_config(source, target):
         rms_norm_eps=1e-6,
         hidden_act="silu",
         attention_bias=False,
-        is_causal=False,
+        is_causal=causal,
         tie_word_embeddings=False,
         rope_parameters={
             "rope_type": "default",
@@ -199,9 +201,14 @@ def converted_chunks(tensor):
     raw = tensor.data.view(np.uint8).reshape(-1)
     chunk_bytes = max(1, (4 * 1024 * 1024) // block_bytes) * block_bytes
     for start in range(0, len(raw), chunk_bytes):
-        values = dequantize(
-            raw[start : start + chunk_bytes], tensor.tensor_type
-        ).reshape(-1)
+        chunk = raw[start : start + chunk_bytes]
+        if tensor.tensor_type == GGMLQuantizationType.BF16:
+            bits = chunk.view("<u2")
+            if np.any((bits & 0x7F80) == 0x7F80):
+                raise ValueError("nonfinite source tensor: " + tensor.name)
+            yield bits
+            continue
+        values = dequantize(chunk, tensor.tensor_type).reshape(-1)
         if not np.isfinite(values).all():
             raise ValueError("nonfinite source tensor: " + tensor.name)
         yield bf16_bits(values)
@@ -277,7 +284,7 @@ def convert(source, destination, target):
                 "source_sha256": source_digest,
                 "target_gguf": str(target.resolve()),
                 "target_bytes": target.stat().st_size,
-                "algorithm": "llama.cpp gguf-py F32/Q4_K/Q6_K/Q8_0 dequantization; BF16 round-to-nearest-even; GGUF shape axes reversed; target layer IDs minus one",
+                "algorithm": "BF16 bytes preserved or F32/Q4_K/Q6_K/Q8_0 converted to BF16 with round-to-nearest-even; GGUF shape axes reversed; target layer IDs minus one",
                 "gguf_version": version("gguf"),
                 "output_sha256": digest.hexdigest(),
                 "output_bytes": pending.with_name("model.safetensors").stat().st_size,

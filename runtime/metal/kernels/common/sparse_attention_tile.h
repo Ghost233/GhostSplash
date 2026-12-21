@@ -196,15 +196,35 @@ inline void splash_sparse_gather(
     ulong elem_delta, uint thread_index) {
   constexpr uint D = HeadDim;
   if constexpr (is_same<CacheElement, uchar>::value) {
+    // Q4H packs two adjacent signed 4-bit codes per byte and stages them as
+    // bfloat; load 16 bytes (32 codes) at a time into four uint4 bfloat writes.
+    using Format = SplashKvFormat<CacheElement>;
+    static_assert(is_same<typename Format::Staged, bfloat>::value, "Q4H stages unpacked codes as bfloat");
+    static_assert(D % 32 == 0, "Q4H head dimension holds whole 16-byte chunks");
     constexpr uint RowBytes = D / 2;
-    for (uint pair = thread_index; pair < Tokens * RowBytes; pair += 256) {
-      const uint token = pair / RowBytes, slot = token / SplashSparseBlockTokens;
-      uchar packed = 0;
+    constexpr uint RowChunks = D / 32;
+    const auto unpack8 = [](uint w) {
+      const uchar b0 = uchar(w), b1 = uchar(w >> 8), b2 = uchar(w >> 16), b3 = uchar(w >> 24);
+      const bfloat4 lo(bfloat(char(b0 << 4) >> 4), bfloat(char(b0) >> 4),
+                       bfloat(char(b1 << 4) >> 4), bfloat(char(b1) >> 4));
+      const bfloat4 hi(bfloat(char(b2 << 4) >> 4), bfloat(char(b2) >> 4),
+                       bfloat(char(b3 << 4) >> 4), bfloat(char(b3) >> 4));
+      return uint4(as_type<uint2>(lo), as_type<uint2>(hi));
+    };
+    threadgroup uint4 *target = reinterpret_cast<threadgroup uint4 *>(stage);
+    for (uint chunk = thread_index; chunk < Tokens * RowChunks; chunk += 256) {
+      const uint token = chunk / RowChunks, col = chunk % RowChunks, slot = token / SplashSparseBlockTokens;
+      uint4 packed = 0;
       device const uchar *base = key_rows[slot];
-      if (base)
-        packed = base[elem_delta + ulong(token % SplashSparseBlockTokens) * RowBytes + pair % RowBytes];
-      stage[2 * pair] = bfloat(splash_q4h_unpack(packed, 0));
-      stage[2 * pair + 1] = bfloat(splash_q4h_unpack(packed, 1));
+      if (base) {
+        const uint in_block = token % SplashSparseBlockTokens;
+        device const uchar *row = base + elem_delta + ulong(in_block) * RowBytes;
+        packed = reinterpret_cast<device const uint4 *>(row)[col];
+      }
+      target[4 * chunk + 0] = unpack8(packed.x);
+      target[4 * chunk + 1] = unpack8(packed.y);
+      target[4 * chunk + 2] = unpack8(packed.z);
+      target[4 * chunk + 3] = unpack8(packed.w);
     }
     return;
   } else {

@@ -24,7 +24,7 @@ from dev.benchmarks.decision_models import (
     footprint,
     wait_idle,
 )
-from dev.benchmarks.qwen4b_ffn_cache import DEVICE_LOCK, environment
+from dev.benchmarks.isolation import DEVICE_LOCK, environment
 from install import models
 from server.d3 import D3Scorer
 from server.dialects import scoring as judgments

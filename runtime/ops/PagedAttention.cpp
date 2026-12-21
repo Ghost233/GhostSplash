@@ -79,14 +79,14 @@ uint32_t listedSlots(uint32_t workspaceSlots) { return std::min(workspaceSlots, 
 // state (normEpsilon): SPLASH_RMS_EPSILON, or for Muse Glimmer's
 // (_kv2_g16_d128), whose GGUFs' norms are F32, 1e-5 alone. Its kernels are
 // compiled for the page formats `formats` holds: INT8 and BF16 for every
-// geometry, and NVFP4 for Qwen4-35B-A3B's alone, the family trained with it.
-// The formats the dense page loop's geometries are compiled for: INT8 and
-// BF16 everywhere, and the ghost branch's Q4H and both Q4_0 rotations
+// geometry, NVFP4 for Qwen4-35B-A3B's alone, the family trained with it, and
+// Q4H for the ghost branch's dense page loop
 // (kernels/common/paged_attention_tile.h, kernels/shared/paged_attention.metal
 // and attention_qkv.metal).
+// The formats the dense page loop's geometries are compiled for: INT8 and
+// BF16 everywhere, and the ghost branch's Q4H.
 inline constexpr kv::Formats kDenseKvFormats =
-    kv::kElementFormats | kv::formatBit(kv::Format::Int4Hadamard) |
-    kv::formatBit(kv::Format::Q4_0Hadamard) | kv::formatBit(kv::Format::Q4_0Unrotated);
+    kv::kElementFormats | kv::formatBit(kv::Format::Int4Hadamard);
 struct CompiledAttention final {
   uint32_t queryHeads;
   uint32_t kvHeads;
@@ -112,7 +112,7 @@ constexpr std::array kCompiledAttention{
     CompiledAttention{24, 2, 256, kv::Reads::SelectedBlocks, true, false, 32, false, 0, "_kv2_g12_vt", "_kv2_vt",
                       kv::kElementFormats | kv::formatBit(kv::Format::Int4Hadamard)},
     CompiledAttention{16, 2, 256, kv::Reads::SelectedBlocks, true, false, 32, false, 0, "_kv2_g8_vt", "_kv2_vt",
-                      kv::kElementFormats | kv::formatBit(kv::Format::Nvfp4)},
+                      kv::kElementFormats | kv::formatBit(kv::Format::Nvfp4) | kv::formatBit(kv::Format::Int4Hadamard)},
     CompiledAttention{32, 4, 128, kv::Reads::EveryPage, false, true, 64, true, 512, "_kv4_g8_d128", "_kv4_d128"},
     CompiledAttention{32, 2, 128, kv::Reads::EveryPage, true, false, 64, true, 2047, "_kv2_g16_d128", "_kv2_d128",
                       kv::kElementFormats, true, SPLASH_RMS_EPSILON_E5},
@@ -129,7 +129,7 @@ bool storesLayout(const CompiledAttention &compiled, kv::Layout layout) {
 // The KV path commit kernels' suffix of a layout's KV heads, head dimension
 // and value order, whose pages a compiled geometry stores.
 std::string_view commitSuffix(kv::Layout layout) {
-  if (layout.valid() && !(layout.valuesTokenMajor && kv::isQ4_0(layout.format)))
+  if (layout.valid())
     for (const CompiledAttention &compiled : kCompiledAttention)
       if (storesLayout(compiled, layout)) return compiled.commitSuffix;
   throw std::invalid_argument("no KV store kernel for layout");
@@ -164,9 +164,7 @@ std::string splitSuffix(const CompiledAttention &compiled, AttentionVariant vari
   return std::string(compiled.suffix) + (variant.windowTokens ? "_w" + std::to_string(variant.windowTokens) : "");
 }
 
-std::string projectionFormat(kv::Layout layout) {
-  return layout.format == kv::Format::Q4_0Hadamard ? "q4_0h" : kernelFormat(layout);
-}
+std::string projectionFormat(kv::Layout layout) { return kernelFormat(layout); }
 
 // A layout's KV path commit kernel.
 std::string commitKernel(kv::Layout layout) { return kernelName(kernelFormat(layout) + "_commit", commitSuffix(layout)); }
@@ -356,7 +354,7 @@ metal::DispatchSize AttentionPlan::reduceGroups(const Dispatch &dispatch) const 
 AttentionPlan PagedAttention::plan(std::span<const kv::ChunkedPrefillParams> sequences, uint32_t queryHeads,
                                    kv::Layout layout, const AttentionCalibration &calibration,
                                    Int8Activations int8Activations, AttentionWorkspace capacity, StepKind step,
-                                   AttentionVariant variant, uint32_t tileRows, bool q4hQueries) {
+                                   AttentionVariant variant, uint32_t tileRows) {
   const CompiledAttention &kernel = compiledAttention(queryHeads, layout, variant);
   const bool compact = kernel.suffix == "_kv4_g4";
   if (!tileRows) {
@@ -368,8 +366,6 @@ AttentionPlan PagedAttention::plan(std::span<const kv::ChunkedPrefillParams> seq
   }
   if (tileRows != kv::kAttentionTileRows && (!compact || (tileRows != 2 && tileRows != 16)))
     throw std::invalid_argument("no paged-attention kernel for tile rows");
-  if (q4hQueries && (layout.format != kv::Format::Int4Hadamard || kernel.suffix != "_kv2_g8" || variant.windowTokens))
-    throw std::invalid_argument("Q4H queries require the dense 16-query/2-KV head Q4H layout");
   static_cast<void>(commandRows(sequences, layout));
   if (step == StepKind::Decode)
     for (const kv::ChunkedPrefillParams &chunk : sequences)
@@ -382,10 +378,9 @@ AttentionPlan PagedAttention::plan(std::span<const kv::ChunkedPrefillParams> seq
   // (chunk_attention.metal instantiates the standard geometries), so they keep
   // the dense split path.
   const std::optional<ChunkPartCosts> &costs = sparse ? calibration.chunkListPart : calibration.chunkPart;
-  const bool customFormat = layout.format == kv::Format::Int4Hadamard || layout.format == kv::Format::Q4_0Hadamard ||
-                            layout.format == kv::Format::Q4_0Unrotated;
+  const bool customFormat = layout.format == kv::Format::Int4Hadamard;
   const bool inParts = step == StepKind::Prefill && costs && tileRows == kv::kAttentionTileRows && !compact &&
-                       !customFormat && !q4hQueries && kernel.suffix != "_kv2_g4";
+                       !customFormat && kernel.suffix != "_kv2_g4";
   if (inParts && calibration.matmulLanes != MatmulLanes::Quads)
     throw std::invalid_argument("a prompt chunk's parts are not this GPU family's: they need the quads matmul lanes");
   const uint32_t headGroup = queryHeads / layout.kvHeads;
@@ -491,13 +486,14 @@ AttentionPlan PagedAttention::plan(std::span<const kv::ChunkedPrefillParams> seq
   const bool int8Queries = !sparse && queryHeads / layout.kvHeads != 4 &&
                            int8Activations == Int8Activations::On && layout.format == kv::Format::Int8 &&
                            splitReads >= calibration.int8QueriesFromPages;
-  plan.splitPipeline_ = kernelName((q4hQueries ? "q4hq" : int8Queries ? "q8q" : kernelFormat(layout)) +
-                                       (sparse ? "_sparse" : inParts ? "" : "_split") + (inParts ? "_chunk" : ""),
-                                   suffix);
+  const std::string format = int8Queries ? "q8q" : kernelFormat(layout);
+  plan.splitPipeline_ = kernelName(format + (sparse ? "_sparse" : inParts ? "" : "_split") +
+                                  (inParts ? "_chunk" : ""),
+                                  suffix);
   if (sparse)
     plan.locatedSplitPipeline_ = kernelName(kernelFormat(layout) + "_sparse_located", kernel.suffix);
   plan.reducePipeline_ = kernelName(std::string(kv::usesHadamard(layout.format) ? "q4h_" : "") +
-                                        (sparse ? "sparse_reduce" : inParts ? "chunk_reduce" : "reduce"),
+                                        (sparse ? "sparse_" : "") + (inParts ? "chunk_reduce" : "reduce"),
                                     suffix + (kernel.sinks ? "_sinks" : ""));
   if (step == StepKind::Decode && decodeStepSplits(plan.sequenceCount_, layout.reads)) {
     const DecodeTileCosts &tile = calibration.denseDecodeTile;

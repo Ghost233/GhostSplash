@@ -6,7 +6,6 @@
 #include "AwakeClock.hpp"
 #include "Checked.hpp"
 #include "StderrLine.hpp"
-#include "model/CompactDraftHead.hpp"
 #include "model/ExpertStore.hpp"
 #include "model/KevHead.hpp"
 #include "model/KvBlockCache.hpp"
@@ -270,7 +269,8 @@ ops::LinearScratch prefillScratch(const PrefillArena &arena) {
           .counters = arena.get(PrefillTensor::LinearCounters),
           .rotated = arena.get(PrefillTensor::LinearRotated),
           .loraDown = arena.get(PrefillTensor::LinearLoraDown),
-          .loraRows = arena.get(PrefillTensor::LinearLoraRows)};
+          .loraRows = arena.get(PrefillTensor::LinearLoraRows),
+          .activation = arena.get(PrefillTensor::LinearActivation)};
 }
 
 // A prefill arena's tensors as the draft's context prefill of chunk `chunk`
@@ -594,9 +594,6 @@ struct Runtime::Impl {
   std::vector<std::weak_ptr<const HeldState>> stateHolds;
   std::vector<PageTableBinding> pageTableBindings;
   ModelTelemetry counters;
-  OptionalFeatures features;
-  OptionalFeatureReport featureReport;
-  MetalBuffer fastTopK;
   // Each place that builds a step's command graph; graphs from one site
   // share a shape.
   enum class GraphSite : uint8_t { Prefill, DecodeDraft, DecodeTarget, DecodeAhead, VerifyForward, VerifyCommit, Count };
@@ -613,7 +610,6 @@ struct Runtime::Impl {
   }
   ops::Sampling sampling;
   std::unique_ptr<QwenTarget> targetModel;
-  std::unique_ptr<CompactDraftHead> compactHead;
   ops::Projection draftHead;
   std::unique_ptr<DFlashDraft> draftModel;
   const bool fixedMoePrefill;
@@ -841,8 +837,7 @@ struct Runtime::Impl {
         operators(value.operators),
         kvPages(value.kvPages),
         states(value.stateStorage),
-        features(value.optionalFeatures),
-        sampling(geometry.target.vocabularySize, features.fastTopK),
+        sampling(geometry.target.vocabularySize),
         targetModel(std::visit(
                         [&](const auto &weights) {
                           return makeQwenTarget(weights, geometry.target, value.backend, operators,
@@ -884,14 +879,6 @@ struct Runtime::Impl {
     pageTableBindings.resize(geometry.target.lanes);
     penaltyTable =
         decodeArena->all(DecodeTensor::PenaltyState);
-    featureReport.configured = features;
-    if (features.fastTopK)
-      fastTopK = backend.allocateBuffer(ops::Sampling::fastWorkspaceBytes(geometry.target.stepRows()),
-                                        metal::BufferStorage::Private, "optional-fast-topk");
-    if (features.compactDraftHead && !draftModel)
-      throw std::invalid_argument("compact head requires an installed drafter");
-    compactHead = CompactDraftHead::createIfEnabled(features.compactDraftHead, backend,
-        targetModel->vocabularyProjection(), features.compactRanking, features.compactCapacity);
     // A decode step's classes, up to the rows a step runs in one pass: a
     // streamed expert store's fewest whole rounds that hold an anchor a lane
     // and a draft's block (a 48-row step on a 32-row store takes a second
@@ -966,7 +953,6 @@ struct Runtime::Impl {
       pools.push_back(&embeddingsPool);
     }
     preparePolicyPipelines();
-    sampling.resetFastCounters();
   }
 
   // Warmup selects greedily, so the first sampled, penalized or constrained
@@ -1694,7 +1680,6 @@ struct Runtime::Impl {
             d(DecodeTensor::Candidates),
             d(DecodeTensor::DraftTreeDraws),
             d(DecodeTensor::DraftTreeNext),
-            fastTopK,
             d(DecodeTensor::CutoffTokens)};
   }
 
@@ -3008,26 +2993,6 @@ struct Runtime::Impl {
     }
     DFlashDraftStep draft = draftModel->step(std::span(cacheLengths).first(lanes),
                                            std::span(tokens).first(lanes), std::span(trees).first(lanes));
-    if (compactHead) {
-      if (lanes == 1 && entries.front()->images.empty() && !proposals.front().forced) {
-        auto history = entries.front()->tokens;
-        history.push_back(*entries.front()->pendingToken);
-        if (compactHead->prepare(history)) {
-          draft.compactHead = &compactHead->projection();
-          draft.compactMapping = compactHead->mapping();
-          draft.compactValidRows = compactHead->validRows();
-          featureReport.compactRows = draft.compactValidRows;
-          ++featureReport.compactCycles;
-        } else {
-          ++featureReport.compactCoverageFallbacks;
-        }
-        featureReport.compactReason = compactHead->reason();
-      } else {
-        featureReport.compactReason = "compact head requires one text lane with draft proposals";
-        ++featureReport.compactRequestFallbacks;
-      }
-      if (!draft.compactHead) ++featureReport.compactFallbacks;
-    }
     if (layers == DraftLayers::Run) {
       encodeDraftInputs(graph, lanes);
       const MetalBuffer lengths = decodeArena->get(0, DecodeTensor::DraftAttentionLengths);
@@ -3182,47 +3147,21 @@ struct Runtime::Impl {
     const LookupIndex &index = entry.lookup;
     if (index.tokens().size() != entry.tokens.size() + 1 || index.tokens().back() != *entry.pendingToken)
       throw std::logic_error("a lookup index does not hold its request's tokens");
-    std::span<const uint32_t> chain = index.proposals(std::min(depth, SPLASH_TREE_CHAIN_TOKENS));
-    uint32_t length = index.match().length;
-    std::vector<uint32_t> shortMatch;
-    if (features.promptLookup) {
-      ++featureReport.lookupAttempts;
-      // The upstream index tracks matches of at least three tokens. Keep
-      // the shorter opt-in match on unconstrained text.
-      if (chain.empty() && features.lookupMinimumMatch < LookupIndex::kMinimumMatch &&
-          entry.constraint == ConstraintMode::None && entry.images.empty()) {
-        shortMatch = lookupProposal(index.tokens(), std::min(depth, kDraftProposalTokens),
-                                    features.lookupMinimumMatch);
-        if (!shortMatch.empty()) {
-          chain = shortMatch;
-          length = features.lookupMinimumMatch;
-        }
-      }
-    }
-    if (chain.empty() || (features.promptLookup && length < features.lookupMinimumMatch)) {
-      if (features.promptLookup) featureReport.lookupReason = "no earlier continuation matches the minimum";
+    const std::span<const uint32_t> chain = index.proposals(std::min(depth, SPLASH_TREE_CHAIN_TOKENS));
+    if (chain.empty())
       return {};
-    }
-    if (features.promptLookup) {
-      ++featureReport.lookupHits;
-      featureReport.lookupReason.clear();
-    }
+    const uint32_t length = index.match().length;
     const bool samples = samplingEnabled(entry);
     auto *tokens = contents<uint32_t>(decodeArena->get(lane, DecodeTensor::ChainTokens), "chain tokens");
     auto *rates = contents<float>(decodeArena->get(lane, DecodeTensor::ChainRates), "chain rates");
     LaneProposals proposals{static_cast<uint32_t>(chain.size()), false, {}};
-    const auto rate = [&](uint32_t at, LookupAgreement agreement) {
-      // Two-token matches have no fitted agreement table. The traced
-      // 27B greedy first-token rate is the conservative observed prior.
-      return length < LookupIndex::kMinimumMatch ? 0.34F : lookupAcceptance.rate(samples, length, at, agreement);
-    };
     float chance = 1.0F;
     for (uint32_t at = 0; at < chain.size(); ++at) {
       tokens[at] = chain[at];
       for (uint32_t agreement = 0; agreement < SPLASH_TREE_AGREEMENTS; ++agreement)
         rates[at * SPLASH_TREE_AGREEMENTS + agreement] =
-            rate(at, static_cast<LookupAgreement>(agreement));
-      chance *= rate(at, LookupAgreement::Unknown);
+            lookupAcceptance.rate(samples, length, at, static_cast<LookupAgreement>(agreement));
+      chance *= lookupAcceptance.rate(samples, length, at, LookupAgreement::Unknown);
       proposals.chances.push_back(chance);
     }
     entry.lookupLength = length;
@@ -3669,8 +3608,7 @@ struct Runtime::Impl {
     for (uint32_t lane = 0; lane < items.size(); ++lane)
       commits = commits && lanes[lane].failure.empty() && unreadable[lane].empty();
     const auto learning = AwakeClock::now();
-    for (uint32_t lane = 0; lane < items.size() && commits && !forcedStep &&
-                            (verifyBudget || features.promptLookup); ++lane) {
+    for (uint32_t lane = 0; lane < items.size() && commits && verifyBudget && !forcedStep; ++lane) {
       const DecodeLaneResult &laneResult = lanes[lane];
       Request &entry = *laneResult.request;
       if (entry.lookupChain.empty() || entry.constraint == ConstraintMode::TokenMask)
@@ -3688,8 +3626,7 @@ struct Runtime::Impl {
       const LookupOutcome outcome =
           lookupOutcome(entry.lookupChain, treeTokens, tree, std::min(laneResult.rows.rows, size),
                         {retainedTokens(laneResult), laneResult.retained}, candidates);
-      if (features.promptLookup) featureReport.lookupAccepted += outcome.accepted;
-      if (verifyBudget && entry.lookupLength >= LookupIndex::kMinimumMatch && !outcome.verified.empty())
+      if (!outcome.verified.empty())
         lookupAcceptance.observe(samplingEnabled(entry), entry.lookupLength, outcome.verified, outcome.accepted);
     }
     if (verifyBudget && commits && !forcedStep) {
@@ -5071,17 +5008,6 @@ void Runtime::end(uint64_t requestId) {
     impl_->releaseLane(found->second);
   impl_->requests.erase(found);
   impl_->releaseLeftStaging();
-  const auto report = optionalFeatureReport();
-  if (report.configured.promptLookup || report.configured.compactDraftHead || report.configured.fastTopK)
-    logLine("optional features (cumulative): lookup=", report.configured.promptLookup,
-            " hits=", report.lookupHits, " accepted=", report.lookupAccepted, " reason=", report.lookupReason,
-            "; compact=", report.configured.compactDraftHead, " cycles=", report.compactCycles,
-            " validated=", report.compactValidated, " validation_comparisons=", report.compactValidationComparisons,
-            " fallback=", report.compactFallbacks, " coverage_fallback=", report.compactCoverageFallbacks,
-            " request_fallback=", report.compactRequestFallbacks, " rows=", report.compactRows, " reason=", report.compactReason,
-            "; fast_topk=", report.configured.fastTopK, " selections=", report.fastTopKSelections,
-            " fallback=", report.fastTopKFallbacks, " reason=", report.fastTopKReason,
-            "; extra_metal_bytes=", report.extraMetalBytes);
 }
 
 namespace {
@@ -5716,29 +5642,8 @@ WarmupStepResult Runtime::warmupCompositeStateRestore() {
 ModelMemoryActual Runtime::actualRuntimeMemory() const {
   const QwenTargetScratchBytes target = impl_->targetModel->allocatedScratchBytes();
   return {impl_->states.actualAllocatedBytes(), impl_->prefillArena->bytes() + target.prefill,
-          impl_->decodeArena->bytes() + target.decode + impl_->fastTopK.allocatedBytes() +
-              (impl_->compactHead ? impl_->compactHead->bytes() : 0), impl_->states.stagingBytes()};
-}
-
-OptionalFeatureReport Runtime::optionalFeatureReport() const {
-  auto result = impl_->featureReport;
-  result.fastTopKSelections = impl_->sampling.fastSelections();
-  result.fastTopKFallbacks = impl_->sampling.fastFallbacks();
-  if (impl_->compactHead) {
-    result.compactCapacity = impl_->compactHead->capacity();
-    result.compactValidated = true;
-    result.compactValidationComparisons = impl_->compactHead->validation().comparisons;
-    result.compactValidationMaximumError = impl_->compactHead->validation().maximumAbsoluteError;
-  }
-  if (result.configured.promptLookup && !impl_->draftModel)
-    result.lookupReason = "lookup requires an installed draft verification path";
-  if (result.configured.compactDraftHead && impl_->compactHead && !result.compactCycles && result.compactReason.empty())
-    result.compactReason = impl_->compactHead->reason();
-  if (result.configured.fastTopK && !result.fastTopKSelections)
-    result.fastTopKReason = "no sampled selection with top_k 1..32 and min_p 0";
-  result.extraMetalBytes = impl_->fastTopK.allocatedBytes() +
-      (impl_->compactHead ? impl_->compactHead->bytes() : 0);
-  return result;
+          impl_->decodeArena->bytes() + target.decode,
+          impl_->states.stagingBytes()};
 }
 
 void Runtime::setAneFfn(ops::AneFfn *split) {
@@ -5823,58 +5728,22 @@ ModelMemoryPlan plannedRuntimeMemory(const LoadedModel &model,
                                      const ops::ExecutionPlans &operators,
                                      kv::Format kvFormat,
                                      ops::GdnStateFormat stateFormat, StreamedParts parts, uint32_t lanes,
-                                     const OptionalFeatures &features, bool shardedSelection) {
+                                     bool shardedSelection) {
   requireCompatibleModel(model);
-  features.validate();
   const auto geometry = [&](bool sharded) {
     return RuntimeGeometry::from(model, kvFormat, stateFormat, parts, lanes, sharded);
   };
-  auto plan = memoryPlanOf(model.descriptor, stateFormat, geometry(false), geometry(true), shardedSelection, operators);
-  if (features.fastTopK)
-    plan.sharedDecodePlannedAllocatedBytes = checkedAdd(plan.sharedDecodePlannedAllocatedBytes, alignUp(ops::Sampling::fastWorkspaceBytes(ExecutionLimits::stepRows(lanes))),
-                                  "optional fast top-k workspace");
-  if (features.compactDraftHead) {
-    if (!model.descriptor.hasDraft())
-      throw std::invalid_argument("compact head requires an installed drafter");
-    const uint64_t bytes = std::visit([&](const auto &target) {
-      return CompactDraftHead::plannedBytes(target.logitsProjection, features.compactCapacity);
-    }, model.target);
-    plan.sharedDecodePlannedAllocatedBytes = checkedAdd(plan.sharedDecodePlannedAllocatedBytes, bytes, "optional compact head");
-  }
-  return plan;
+  return memoryPlanOf(model.descriptor, stateFormat, geometry(false), geometry(true), shardedSelection, operators);
 }
 
 ModelMemoryPlan plannedRuntimeMemory(const ModelDescriptor &descriptor, const QwenTargetGeometry &target,
                                      const ops::ExecutionPlans &operators, kv::Format kvFormat,
                                      ops::GdnStateFormat stateFormat, StreamedParts parts, uint32_t lanes,
-                                     const OptionalFeatures &features, bool shardedSelection) {
-  features.validate();
+                                     bool shardedSelection) {
   const auto geometry = [&](bool sharded) {
     return RuntimeGeometry::from(descriptor, descriptor.draft, target, kvFormat, stateFormat, parts, lanes, sharded);
   };
-  auto plan = memoryPlanOf(descriptor, stateFormat, geometry(false), geometry(true), shardedSelection, operators);
-  if (features.fastTopK)
-    plan.sharedDecodePlannedAllocatedBytes = checkedAdd(plan.sharedDecodePlannedAllocatedBytes, alignUp(ops::Sampling::fastWorkspaceBytes(ExecutionLimits::stepRows(lanes))),
-                                  "optional fast top-k workspace");
-  if (features.compactDraftHead) {
-    if (!descriptor.hasDraft())
-      throw std::invalid_argument("compact head requires an installed drafter");
-    const uint64_t rows = std::min(features.compactCapacity, target.vocabularySize / 512 * 256);
-    if (rows <= 256)
-      throw std::invalid_argument("vocabulary is too small for compact head");
-    // The descriptor's projection shapes round their weight bits down to
-    // sixteenths. Bound the bytes before loading; the loaded plan counts
-    // the actual quantized planes and token map.
-    uint32_t bits16 = 0;
-    for (const auto &shape : target.decodeProjections)
-      if (shape.outputSize == target.vocabularySize && shape.inputSize == target.hiddenSize)
-        bits16 = std::max(bits16, shape.weightBits16);
-    if (!bits16) bits16 = 264; // Upper bound for supported 16-bit block formats with metadata.
-    const uint64_t weights = (rows * target.hiddenSize * (bits16 + 1) + 127) / 128;
-    const uint64_t bytes = alignUp(weights) + 2 * alignUp(1) + alignUp(rows * sizeof(uint32_t));
-    plan.sharedDecodePlannedAllocatedBytes = checkedAdd(plan.sharedDecodePlannedAllocatedBytes, bytes, "optional compact head");
-  }
-  return plan;
+  return memoryPlanOf(descriptor, stateFormat, geometry(false), geometry(true), shardedSelection, operators);
 }
 
 bool ModelMemoryPlan::holdShardedSelection(uint32_t askedTokens, uint32_t heldTokens) {

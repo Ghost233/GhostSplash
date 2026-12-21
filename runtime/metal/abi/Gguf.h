@@ -210,14 +210,7 @@ struct GgufPrefillLeadingParams {
   uint32_t plane_input_size;
 };
 static_assert(sizeof(GgufPrefillLeadingParams) == 52,
-              "GGUF leading-input candidate parameters are 52 bytes on both sides");
-#define GGUF_Q4K_GROUP_ROWS 4u
-// Scalar Q4_K dispatches cover a bounded row range of the same logical chunk.
-struct GgufQ4KGroupParams {
-  GgufPrefillLeadingParams leading;
-  uint32_t row_offset;
-};
-static_assert(sizeof(GgufQ4KGroupParams) == 56, "Q4_K group parameters are 56 bytes on both sides");
+              "GGUF leading-input prefill parameters are 52 bytes on both sides");
 // A fused projection's segments of several formats on the prefill tile
 // (gguf_prefill_fused), as GgufDecodeFusedParams hold them.
 struct GgufPrefillFusedParams {
@@ -265,6 +258,11 @@ struct GgufPrefillInt8QuantizeParams {
 };
 static_assert(sizeof(GgufPrefillInt8QuantizeParams) == 12,
               "int8 prefill quantize parameters are 12 bytes on both sides");
+// One group per block of 64 values in a projection activation row.
+struct GgufProjectionActivationParams {
+  uint32_t width;
+  uint32_t rows;
+};
 // gguf_prefill_int8_<format>_<e>: up to three segments of the kernel's
 // format in one dispatch, as the plain prefill kernels take them, at every
 // epilogue; grid (GGUF_PREFILL_INT8_GRID, ceil(threadgroups / it)), each
@@ -383,14 +381,6 @@ struct GgufFloatParams {
   uint32_t rows_first;                          // the grid is (row tiles, column tiles) if 1, (column tiles, row tiles) if 0
 };
 static_assert(sizeof(GgufFloatParams) == 36, "GGUF float parameters are 36 bytes on both sides");
-
-// Non-eight blocks reserve a legal staged matrix row tile in their input.
-struct GgufBlockPaddingParams {
-  uint32_t width;
-  uint32_t live_rows;
-  uint32_t storage_rows;
-};
-static_assert(sizeof(GgufBlockPaddingParams) == 12, "block padding parameters are three words");
 
 // Int8-activation decode of rotated PQ2_0 projections (ops::LinearConfig::decodeInt8): gguf_rotate_int8
 // (kernels/shared/gguf_rotation.metal) writes the rotated input as int8 rows [rows][width], each group of 32 inputs

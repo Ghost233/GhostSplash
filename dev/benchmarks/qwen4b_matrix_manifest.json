@@ -8,8 +8,6 @@
   "kv_formats": [
     "int8",
     "bf16",
-    "q4_0",
-    "q4_0_unrotated",
     "q4h"
   ],
   "ane_modes": [

@@ -24,15 +24,11 @@ class StartupReportTests(unittest.TestCase):
         self.assertIn("3 live chunks; floor=700 bytes; cap=1200 bytes", text)
         self.assertIn("Process physical footprint = 5678 bytes", text)
 
-    def test_complete_configuration_masks_secrets_and_does_not_enable_compact(self):
-        args = main_args(
-            api_key="private-secret", compact_draft_ranking="/missing/rank"
-        )
+    def test_complete_configuration_masks_secrets(self):
+        args = main_args(api_key="private-secret")
         text = "\n".join(startup_report.configuration_lines(args))
         self.assertIn("--api-key = on (redacted)", text)
         self.assertNotIn("private-secret", text)
-        self.assertIn("--compact-draft-head = off", text)
-        self.assertIn("--compact-draft-ranking = /missing/rank", text)
         self.assertIn("--ane-ffn-share = auto", text)
         self.assertIn("--binary = splash", text)
         self.assertIn("--max-memory = auto", text)
@@ -48,7 +44,7 @@ class StartupReportTests(unittest.TestCase):
         for option in SERVE_OPTIONS:
             self.assertEqual(text.count(option.flag + " = "), 1)
 
-    def test_actual_status_distinguishes_backoff_invalid_reference_and_validation(self):
+    def test_actual_status_distinguishes_backoff_and_invalid_reference(self):
         status = {
             "ready": True,
             "ane_ffn": {
@@ -72,17 +68,6 @@ class StartupReportTests(unittest.TestCase):
                 "draft_block_size": 8,
                 "draft_tokens": 7,
                 "prefill_token_budget": 2048,
-                "optional": {
-                    "prompt_lookup": True,
-                    "lookup_reason": "",
-                    "compact_draft_head": True,
-                    "compact_validated": True,
-                    "compact_capacity": 98304,
-                    "compact_validation_maximum_error": 0,
-                    "compact_coverage_fallbacks": 2,
-                    "compact_request_fallbacks": 1,
-                    "fast_topk": False,
-                },
             },
         }
         readiness = SimpleNamespace(
@@ -94,11 +79,9 @@ class StartupReportTests(unittest.TestCase):
         self.assertIn("ANE power reference = unavailable", text)
         self.assertIn("background power too high", text)
         self.assertIn("ANE recovery = unavailable", text)
-        self.assertIn("Compact = validated", text)
-        self.assertIn("coverage_fallbacks=2", text)
-        self.assertIn("request_fallbacks=1", text)
         self.assertIn("Drafter = on; kind=dflash2; layers=5; block=8; tokens=7", text)
-        self.assertIn("Fast top-k = off", text)
+        self.assertNotIn("Prompt lookup", text)
+        self.assertNotIn("Fast top-k", text)
 
     def test_missing_or_stale_status_is_not_reported_as_enabled(self):
         readiness = SimpleNamespace(
@@ -108,30 +91,18 @@ class StartupReportTests(unittest.TestCase):
             with self.subTest(status=status):
                 text = "\n".join(startup_report.effective_lines(status, readiness))
                 self.assertIn("ANE = unknown", text)
-                self.assertIn("Compact = unknown", text)
                 self.assertIn("Drafter = unknown", text)
-                self.assertIn("Experimental quantized FFN = unknown", text)
+                self.assertIn("FFN FP16 cache = unknown bytes", text)
                 self.assertIn("Context = 8192", text)
                 self.assertIn("Vision = on", text)
 
-    def test_quantized_ffn_reports_loaded_state_not_requested_flag(self):
+    def test_startup_report_includes_ffn_cache_size(self):
         readiness = SimpleNamespace(
             max_context_tokens=8192, max_concurrent_requests=1, vision=False
         )
-        args = main_args(experimental_quantized_ffn="on")
-        for enabled, cache_bytes in ((True, 0), (False, 4529848320)):
-            status = {
-                "ready": True,
-                "startup_features": {
-                    "experimental_quantized_ffn": enabled,
-                    "ffn_cache_bytes": cache_bytes,
-                },
-            }
-            text = "\n".join(startup_report.effective_lines(status, readiness, args))
-            self.assertIn(
-                f"Experimental quantized FFN = {'on' if enabled else 'off'}", text
-            )
-            self.assertIn(f"FFN FP16 cache = {cache_bytes} bytes", text)
+        status = {"ready": True, "startup_features": {"ffn_cache_bytes": 4529848320}}
+        text = "\n".join(startup_report.effective_lines(status, readiness))
+        self.assertIn("FFN FP16 cache = 4529848320 bytes", text)
 
     def test_log_values_cannot_inject_additional_lines(self):
         text = "\n".join(
@@ -144,37 +115,14 @@ class StartupReportTests(unittest.TestCase):
 
     def test_startup_error_identifies_stage_and_redacts_key(self):
         line = startup_report.failure_line(
-            "compact validation",
+            "weights, ANE, warmup",
             ValueError("bad private-key\nrank"),
             main_args(api_key="private-key"),
         )
-        self.assertIn("Startup state = error; stage=compact validation", line)
+        self.assertIn("Startup state = error; stage=weights, ANE, warmup", line)
         self.assertIn("later stages unconfirmed", line)
         self.assertNotIn("private-key", line)
         self.assertNotIn("\n", line)
-
-    def test_unvalidated_compact_is_an_error_and_lookup_requires_drafter(self):
-        status = {
-            "ready": True,
-            "startup_features": {
-                "drafter": "none",
-                "optional": {
-                    "prompt_lookup": True,
-                    "compact_draft_head": True,
-                    "compact_validated": False,
-                },
-            },
-        }
-        text = "\n".join(
-            startup_report.effective_lines(
-                status,
-                SimpleNamespace(
-                    max_context_tokens=8192, max_concurrent_requests=1, vision=False
-                ),
-            )
-        )
-        self.assertIn("Compact = error (not validated)", text)
-        self.assertIn("Prompt lookup = unavailable (no drafter)", text)
 
     def test_absolute_power_recovery_does_not_require_valid_relative_reference(self):
         status = {

@@ -1750,8 +1750,7 @@ ModelDescriptor withLoopAdapter(ModelDescriptor model, const std::filesystem::pa
 }
 
 static kv::Formats supportedKvFormats(const auto &layout) noexcept {
-  constexpr kv::Formats localFormats = kv::formatBit(kv::Format::Int4Hadamard) |
-      kv::formatBit(kv::Format::Q4_0Hadamard) | kv::formatBit(kv::Format::Q4_0Unrotated);
+  constexpr kv::Formats localFormats = kv::formatBit(kv::Format::Int4Hadamard);
   return layout.kvFormats | (ops::PagedAttention::compiledKvFormats(layout.attentionQueryHeads, layout.kvLayout()) &
                              localFormats);
 }

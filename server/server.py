@@ -1570,21 +1570,12 @@ def _native_command(
     automatic one would follow a Neural Engine split calibrated anew. A
     family that takes video (`video_format`) states its largest video's
     pixels, which the engine stages whole where its tower takes video."""
-    if getattr(args, "decision_type", None) and args.experimental_quantized_ffn == "on":
-        raise ValueError(
-            "--experimental-quantized-ffn only supports Qwen3.5-4B generation"
-        )
     if getattr(args, "decision_type", None) in (
         "laya",
         "vllm-d3",
         "h2o-lightning",
         "pplx-decider-v3",
     ):
-        if any(
-            getattr(args, key) == "on"
-            for key in ("compact_draft_head", "prompt_lookup", "fast_topk")
-        ):
-            raise ValueError("encoder decision models have no decode features")
         if args.ane_ffn_share is not None or args.ane_power_recovery == "on":
             raise ValueError(
                 "ModernBERT ANE programs are not implemented; use the GPU encoder"
@@ -1618,19 +1609,12 @@ def _native_command(
         *serve_options.engine_argv(args),
     ]
     for flag, default in (
-        ("experimental-quantized-ffn", "off"),
         ("ane-ffn-share", None),
         ("ane-ffn-minimum-rows", None),
         ("ane-power-recovery", "off"),
         ("ane-power-reference", "off"),
         ("ane-recovery-idle-watts", 0.05),
         ("ane-recovery-max-power-percent", None),
-        ("prompt-lookup", "off"),
-        ("prompt-lookup-min-match", 2),
-        ("compact-draft-head", "off"),
-        ("compact-draft-capacity", 98304),
-        ("compact-draft-ranking", None),
-        ("fast-topk", "off"),
     ):
         value = getattr(args, flag.replace("-", "_"))
         if value != default:
@@ -1895,7 +1879,7 @@ def main():
         # the 27B and the 35B, they take 1.2-1.3 s of a 12.2 s start. A
         # failure here closes the engine (finally, below); one of the
         # engine's is raised by wait_ready.
-        stage = "native engine (weights, ANE, compact validation, warmup)"
+        stage = "native engine (weights, ANE, warmup)"
         runtime = engine_runtime.MultiplexedRuntime(
             _native_command(args, model_root, video_format=video_format),
             relaunch_command=lambda first: _native_command(
@@ -1981,7 +1965,7 @@ def main():
         # A server that serves nothing more stops as on SIGTERM and exits
         # ENGINE_STOPPED_STATUS below.
         backend.on_stopped = stop_serving
-        stage = "native engine (weights, ANE, compact validation, warmup)"
+        stage = "native engine (weights, ANE, warmup)"
         if not runtime.wait_ready():
             raise engine_runtime.EngineUnhealthy(
                 "native runtime failed after it became ready"

@@ -159,8 +159,6 @@ struct SamplingBuffers final {
   metal::MetalBuffer candidates;
   metal::MetalBuffer treeDraws;
   metal::MetalBuffer treeNext;
-  // Optional exact top-32 shard lists; absent when the feature is off.
-  metal::MetalBuffer fastTopK{};
   // Each lane's thinking cutoff end tokens (metal/abi/Sampling.h
   // ThinkingCutoffParams), in host-visible memory: a selection that cuts
   // writes every lane's as it is encoded, which must follow the completion
@@ -192,11 +190,7 @@ struct AcceptanceBuffers final {
 // tokens. The draft's own selector is ops::DraftSelector.
 class Sampling final {
 public:
-  explicit Sampling(uint32_t vocabulary, bool fastTopK = false);
-  [[nodiscard]] uint64_t fastSelections() const noexcept { return fastSelections_; }
-  [[nodiscard]] uint64_t fastFallbacks() const noexcept { return fastFallbacks_; }
-  void resetFastCounters() noexcept { fastSelections_ = fastFallbacks_ = 0; }
-  [[nodiscard]] static uint64_t fastWorkspaceBytes(uint32_t rows);
+  explicit Sampling(uint32_t vocabulary);
 
   // Exact scratch/output bytes for the fixed precompiled sampling ABI, for a
   // selection whose lanes' rows end before row `rows` (the workspaces are
@@ -291,8 +285,6 @@ private:
 
   uint32_t vocabulary_ = 0;
   uint32_t maskWords_ = 0;
-  bool fastTopK_ = false;
-  mutable uint64_t fastSelections_ = 0, fastFallbacks_ = 0;
 };
 
 } // namespace splash::ops

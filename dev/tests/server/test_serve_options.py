@@ -61,11 +61,6 @@ REFUSED_CONTEXTS = ("0", "-1", "1048577", "1025K", "2M", "1.5M", "M", "bad")
 # Every shared option: accepted arguments with the value they parse to, and
 # refused arguments.
 OPTIONS = {
-    "--experimental-quantized-ffn": values(
-        "--experimental-quantized-ffn",
-        {"off": "off", "on": "on"},
-        ("auto", "quantized", "1", ""),
-    ),
     "--encoder-option-queries": values(
         "--encoder-option-queries", {"on": "on", "off": "off"}, ("auto", "")
     ),
@@ -124,10 +119,8 @@ OPTIONS = {
             "bf16": "bf16",
             "nvfp4": "nvfp4",
             "q4h": "q4h",
-            "q4_0": "q4_0",
-            "q4_0_unrotated": "q4_0_unrotated",
         },
-        ("fp16", "fp4"),
+        ("fp16", "fp4", "q4_0", "q4_0_unrotated"),
     ),
     "--thinking-token-budget": values(
         "--thinking-token-budget", {"0": 0, "4096": 4096}, ("-1", "1.5", "many")
@@ -235,41 +228,11 @@ OPTIONS = {
         ]
         + [["--ane-power-recovery=on", "--ane-recovery-max-power-percent=50"]],
     ),
-    "--prompt-lookup": values(
-        "--prompt-lookup", {"off": "off", "on": "on"}, ("1", "yes")
-    ),
-    "--prompt-lookup-min-match": values(
-        "--prompt-lookup-min-match", {"2": 2, "4": 4, "3": 3}, ("1", "5", "3x")
-    ),
-    "--compact-draft-head": (
-        [
-            (["--compact-draft-head", "off"], "off"),
-            (
-                [
-                    "--compact-draft-head",
-                    "on",
-                    "--compact-draft-ranking",
-                    "/tmp/public-ranking",
-                ],
-                "on",
-            ),
-        ],
-        [["--compact-draft-head", value] for value in ("1", "yes")],
-    ),
-    "--compact-draft-capacity": values(
-        "--compact-draft-capacity",
-        {"512": 512, "98304": 98304, "65536": 65536},
-        ("256", "33000", "98305", "nan"),
-    ),
-    "--compact-draft-ranking": values(
-        "--compact-draft-ranking", {"/tmp/rank file": Path("/tmp/rank file")}, ("",)
-    ),
-    "--fast-topk": values("--fast-topk", {"off": "off", "on": "on"}, ("1", "yes")),
     "--activations": (
         [
             (["--activations", "auto"], "auto"),
             (["--activations", "bf16"], "bf16"),
-            (["--activations", "q4h", "--kv-format", "q4h"], "q4h"),
+            (["--activations", "int8"], "int8"),
         ],
         [["--activations", value] for value in ("", "on", "off", "BF16", "q4h")],
     ),
@@ -620,13 +583,22 @@ class ServeOptionsTests(unittest.TestCase):
                 with self.subTest(parser=parse.__module__, arguments=arguments):
                     self.refuse(parse, [*required, *arguments])
 
-    def test_q4h_queries_reach_the_engine(self):
+    def test_activation_precision_reaches_the_engine_independent_of_kv(self):
         for parse, required in PARSERS:
-            args = parse([*required, "--kv-format", "q4h", "--activations", "q4h"])
-            self.assertEqual(
-                serve_options.engine_argv(args)[-4:],
-                ["--kv-format", "q4h", "--activations", "q4h"],
-            )
+            for kv in ("int8", "q4h"):
+                for activations in ("int8",):
+                    with self.subTest(
+                        parser=parse.__module__, kv=kv, activations=activations
+                    ):
+                        args = parse(
+                            [*required, "--kv-format", kv, "--activations", activations]
+                        )
+                        argv = serve_options.engine_argv(args)
+                        self.assertEqual(
+                            argv[argv.index("--activations") + 1], activations
+                        )
+                        if kv != "int8":
+                            self.assertEqual(argv[argv.index("--kv-format") + 1], kv)
 
     def test_both_parsers_check_defaults_from_the_environment(self):
         for name, value, parsed, flag in (
@@ -673,47 +645,25 @@ class ServeOptionsTests(unittest.TestCase):
             "SPLASH_ANE_POWER_REFERENCE": "auto",
             "SPLASH_ANE_RECOVERY_IDLE_WATTS": "invalid",
             "SPLASH_ANE_RECOVERY_MAX_POWER_PERCENT": "invalid",
-            "SPLASH_PROMPT_LOOKUP": "1",
-            "SPLASH_COMPACT_DRAFT_HEAD": "1",
-            "SPLASH_FAST_TOPK": "1",
-            "SPLASH_PROMPT_LOOKUP_MIN_MATCH": "invalid",
-            "SPLASH_COMPACT_DRAFT_CAPACITY": "invalid",
         }
         for parse, required in PARSERS:
             with mock.patch.dict(os.environ, environment):
                 args = parse(required)
                 self.assertEqual(args.ane_power_recovery, "off")
                 self.assertEqual(args.ane_power_reference, "off")
-                self.assertEqual(args.prompt_lookup, "off")
-                self.assertEqual(args.compact_draft_head, "off")
-                self.assertEqual(args.fast_topk, "off")
-                self.assertEqual(args.prompt_lookup_min_match, 2)
-                self.assertEqual(args.compact_draft_capacity, 98304)
 
-    def test_compact_requires_an_explicit_file_and_file_alone_does_not_enable(self):
+    def test_removed_optional_options_are_refused(self):
         for parse, required in PARSERS:
-            self.assertIn(
+            for flag in (
+                "--compact-draft-head",
+                "--compact-draft-capacity",
                 "--compact-draft-ranking",
-                self.refuse(parse, [*required, "--compact-draft-head", "on"]),
-            )
-            args = parse(
-                [
-                    *required,
-                    "--compact-draft-ranking",
-                    "/tmp/missing-public-rank.splash",
-                ]
-            )
-            self.assertEqual(args.compact_draft_head, "off")
-            args = parse(
-                [
-                    *required,
-                    "--compact-draft-head",
-                    "on",
-                    "--compact-draft-ranking",
-                    "/tmp/public-rank.splash",
-                ]
-            )
-            self.assertEqual(args.compact_draft_head, "on")
+                "--prompt-lookup",
+                "--prompt-lookup-min-match",
+                "--fast-topk",
+            ):
+                with self.subTest(parser=parse.__module__, flag=flag):
+                    self.assertIn(flag, self.refuse(parse, [*required, flag, "off"]))
 
     def test_both_parsers_take_the_thinking_end_text_from_the_environment(self):
         # Any text parses; the server checks it with the model's tokenizer.
@@ -910,31 +860,17 @@ class ServeOptionsTests(unittest.TestCase):
                     [args.binary, "serve-native", args.model_root, *arguments],
                 )
 
-    def test_experimental_quantized_ffn_reaches_native_and_relaunch(self):
+    def test_both_parsers_reject_removed_ffn_switch(self):
         for parse, required in PARSERS:
-            self.assertEqual(parse(required).experimental_quantized_ffn, "off")
-        for setting in ("off", "on"):
-            args = api.parse_args(
-                [*SERVER_ARGS, "--experimental-quantized-ffn", setting]
-            )
-            for context in (None, 61433):
-                command = api._native_command(args, args.model_root, context)
-                if setting == "on":
-                    index = command.index("--experimental-quantized-ffn")
-                    self.assertEqual(command[index + 1], "on")
-                else:
-                    self.assertNotIn("--experimental-quantized-ffn", command)
-            for decision_type in ("laya", "vllm-d3", "h2o-lightning", "kev"):
-                args.decision_type = decision_type
-                args.kv_format = "q4h"
-                if setting == "on":
-                    with self.assertRaisesRegex(ValueError, "only supports Qwen3.5-4B"):
-                        api._native_command(args, args.model_root)
-                else:
-                    self.assertNotIn(
-                        "--experimental-quantized-ffn",
-                        api._native_command(args, args.model_root),
+            for setting in ("on", "off"):
+                with self.subTest(parser=parse.__module__, setting=setting):
+                    self.assertIn(
+                        "unrecognized arguments: --experimental-quantized-ffn",
+                        self.refuse(
+                            parse, [*required, "--experimental-quantized-ffn", setting]
+                        ),
                     )
+
     def test_a_hub_loop_adapter_serves_from_its_files_in_the_hub_cache(self):
         names = [f"mlx/default_t2/{name}" for name in serve_options.LOOP_ADAPTER_FILES]
         cached = Path("/cache/snapshots/abc")

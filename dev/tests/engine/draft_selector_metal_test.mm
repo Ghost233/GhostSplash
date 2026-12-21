@@ -1641,46 +1641,6 @@ void bufferExtents(MetalBackend &backend) {
     });
 }
 
-// Standard has no selector codebooks. It grows the same tree from logits alone;
-// a compact projection maps those logits back to target token IDs first.
-void unaryCompact(MetalBackend &backend) {
-  constexpr uint32_t vocabulary = 96, columns = 64, valid = 48;
-  Random random(0x7374616e64617264ULL);
-  const std::array patterns{Pattern::Peaked};
-  Fixture f = makeFixture(backend, vocabulary, 2, random, patterns, 0.0F);
-  f.stride = columns;
-  f.logits = allocate(backend, uint64_t{f.lanes} * kPositions * columns * sizeof(float));
-  f.buffers.logits = f.logits;
-  f.buffers.selectorHidden = {};
-  f.buffers.compactMapping = allocate(backend, columns * sizeof(uint32_t));
-  f.buffers.compactVocabulary = columns;
-  f.buffers.compactValidRows = valid;
-  auto *mapping = static_cast<uint32_t *>(f.buffers.compactMapping.contents());
-  for (uint32_t column = 0; column < valid; ++column) mapping[column] = vocabulary - 1 - column;
-  auto *logits = static_cast<float *>(f.logits.contents());
-  for (uint32_t row = 0; row < f.lanes * kPositions; ++row) {
-    float *values = logits + row * columns;
-    for (uint32_t column = 0; column < valid; ++column) values[column] = -static_cast<float>(column);
-    std::fill(values + valid, values + columns, -INFINITY);
-  }
-  const std::array lanes{DraftTreeLane{1, 1, 0, 1}, DraftTreeLane{2, 1, 0, 1}};
-  const DraftLogits layout = DraftLogits::of({}, columns, columns, f.lanes);
-  CommandGraph graph;
-  DraftSelector(vocabulary).add(graph, f.buffers, {}, layout, lanes, kShards, true);
-  require(graph.dispatches().size() == 4, "compact unary tree must remap its partial candidates");
-  static_cast<void>(backend.submitCommandAsync(graph.dispatches()).wait());
-  for (uint32_t lane = 0; lane < f.lanes; ++lane) {
-    require(f.rowCount(lane) == 2 && f.tokens()[lane * kBlock] == lanes[lane].anchor &&
-                f.tokens()[lane * kBlock + 1] == mapping[0], "unary tree lost its compact target token");
-    for (uint32_t position = 0; position < kPositions; ++position) {
-      require(f.candidates(lane)[position * kCandidates] == mapping[0], "unary logits lost their best candidate");
-      for (uint32_t predecessor = 0; predecessor < kCandidates; ++predecessor)
-        for (uint32_t candidate = 0; candidate < kCandidates; ++candidate)
-          require(f.edges(lane, position, predecessor)[candidate] == 0.0F, "unary lattice added an edge score");
-    }
-  }
-}
-
 // The shard law: the power of two nearest the rows' share of the resident
 // threadgroups, at least 2 and at most the most, the most where none binds.
 void shardLaw() {
@@ -1796,7 +1756,6 @@ int main(int argc, char **argv) {
       throw std::invalid_argument("usage: draft-selector METALLIB");
     MetalBackend backend(argv[1]);
     invalidRequests(backend);
-    unaryCompact(backend);
     bufferExtents(backend);
     shardLaw();
     for (const uint32_t lanes : checkedLanes(kLanes))

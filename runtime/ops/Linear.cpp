@@ -162,8 +162,6 @@ Projection Projection::rows(const metal::MetalBackend &backend, std::initializer
   Projection result(columns, inputSize, std::move(weights));
   result.destination = destination;
   result.rotation = rotation;
-  result.ffn = ffn;
-  result.ffn.leadingView = true;
   result.lora = std::move(update);
   return result;
 }
@@ -177,8 +175,6 @@ Projection Projection::leadingInputs(uint32_t inputs) const {
                     BlockWeights{{QuantizedSegment::planes(segment.formatId, outputSize, inputs, segment.plane0,
                                                            segment.plane1, segment.meta)}});
   result.planeInputs_ = inputSize;
-  result.ffn = ffn;
-  result.ffn.leadingView = true;
   return result;
 }
 
@@ -241,8 +237,8 @@ LinearPlan LinearPlan::sums() const {
 }
 
 Linear::Linear(const DeviceCapabilities &device, Int8Activations int8Activations, StepKind step,
-               std::shared_ptr<Int8PathsTaken> taken) noexcept
-    : calibration_(KernelCalibration::of(device)), int8Activations_(int8Activations), step_(step),
+                std::shared_ptr<Int8PathsTaken> taken, ActivationPrecision precision) noexcept
+    : calibration_(KernelCalibration::of(device)), int8Activations_(int8Activations), precision_(precision), step_(step),
       taken_(std::move(taken)) {}
 
 uint32_t Linear::storageRows(uint32_t rows, ProjectionShape shape) const {
@@ -368,9 +364,10 @@ LinearScratchSize Linear::scratchSize(ProjectionShape shape, uint32_t rows) cons
     // destination takes.
     const FloatOutput destination = shape.float32Output ? FloatOutput::Float32 : FloatOutput::BFloat16;
     const LinearMatrix matrix{shape.outputSize, shape.inputSize};
+    const uint32_t storage = storageRows(rows, shape);
     LinearScratchSize bound;
-    bound.rotated =
-        trellisRotatedBytes(storageRows(rows, shape), shape.inputSize, shape.rotationBlock, elementBytes(destination));
+    bound.rotated = trellisRotatedBytes(storage, shape.inputSize, shape.rotationBlock, elementBytes(destination));
+    if (explicitQuantizedActivations(precision_)) bound.activation = uint64_t{shape.inputSize} * storage * 2;
     for (uint32_t count = 1; count <= std::min(rows, kMaximumDecodeTileRows); ++count)
       for (const auto epilogue : {LinearEpilogue::None, LinearEpilogue::Residual}) {
         if (epilogue == LinearEpilogue::Residual && shape.float32Output) continue;
@@ -420,6 +417,7 @@ LinearScratchSize Linear::scratchSize(ProjectionShape shape, uint32_t rows) cons
     bound.loraDown = lora::rowsBytes(storage, shape.loraValues);
     if (!shape.float32Output) bound.loraRows = uint64_t{storage} * shape.outputSize * sizeof(float);
   }
+  if (explicitQuantizedActivations(precision_)) bound.activation = uint64_t{shape.inputSize} * storage * 2;
   // The most rows' plan, whose codes and scales the int8 prefill tile holds
   // where it takes the shape's formats.
   if (rows > kMaximumDecodeTileRows) {
@@ -469,19 +467,19 @@ PreparedInput Linear::addPlan(metal::CommandGraph &graph, LinearBuffers b, const
   requireBytes(b.scratch.counters, scratch.counters, "projection counters");
   // An oQh plan's rotated rows are of their own size (trellisRotatedBytes, checked where they are written).
   if (p.rotation && !selected.trellis_) requireBytes(b.scratch.rotated, rotatedBytes(k, rows), "projection rotated input");
-  const size_t firstDispatch = graph.dispatches().size();
-  addGguf(graph, b, p, selected, gate);
-  if (p.ffn.trace && p.ffn.role != FfnRole::None) {
-    const bool prefillTile = selected.configuration().tile == LinearTile::GgufPrefill ||
-                             selected.configuration().tile == LinearTile::GgufPrefillInt8;
-    const char *scope = !prefillTile ? "target_ffn/decode" :
-        p.ffn.leadingView ? "target_ffn/prefill/ane_view" : "target_ffn/prefill/full";
-    graph.attributeFrom(firstDispatch, scope, w.rows);
+  const auto config = selected.configuration();
+  const bool prepare = explicitQuantizedActivations(precision_) &&
+                       config.tile != LinearTile::GgufPrefillInt8 && !config.decodeInt8;
+  if (prepare) {
+    addQuantizedProjectionInput(graph, b.input, b.scratch.activation, k, w.rows, selected.storageRows());
+    b.input = b.scratch.activation;
+    b.prepared = {};
   }
+  addGguf(graph, b, p, selected, gate);
   // A rotated projection's plan prepares its table, if any, from the rotated
   // rows, which no other plan reads. The int8 prefill tile leaves its codes
   // and scales of the input in the table, for a next plan over the same rows.
-  if (p.rotation) return {};
+  if (p.rotation || prepare) return {};
   if (selected.configuration().tile == LinearTile::GgufPrefillInt8) return {b.input, LinearInput::Int8};
   // Only quantized segments run the plan's tile: float segments alone leave
   // the scratch table as it was.
@@ -555,7 +553,7 @@ void Linear::addGateUp(metal::CommandGraph &graph, const SwiGluProjections &ffn,
         {.input = b.normalized, .output = b.intermediate, .gateScratch = b.gateScratch, .scratch = b.scratch,
          .prepared = normalized},
         *ffn.up, plan(*ffn.up, rows, LinearEpilogue::GateUp, ffn.gate, chunkRows), ffn.gate);
-  } else if (!addFfnPrefillGateUp(graph, ffn, b, rows)) {
+  } else {
     normalized = add(graph,
                      {.input = b.normalized, .output = b.gateScratch, .scratch = b.scratch, .prepared = normalized},
                      *ffn.gate, plan(*ffn.gate, rows, LinearEpilogue::None, nullptr, chunkRows));

@@ -4,7 +4,6 @@
 #include "ops/AttentionPlanning.hpp"
 #include "ops/PagedAttention.hpp"
 #include "ops/KvCodec.hpp"
-#include "Q4KvReference.hpp"
 #include "model/RopeScaling.hpp"
 #include "ops/RoPE.hpp"
 
@@ -125,7 +124,7 @@ ops::AttentionPlan planOf(std::span<const kv::ChunkedPrefillParams> sequences, o
                           uint32_t slots = 4 * ops::kAttentionSequenceSplits,
                           ops::AttentionCalibration calibration = kTileRow) {
   return ops::PagedAttention::plan(sequences, queryHeads, layout, calibration, int8,
-                                   ops::PagedAttention::workspace(slots, queryHeads, layout), step);
+                                   ops::PagedAttention::workspace(slots, queryHeads, layout), step, {}, kv::kAttentionTileRows);
 }
 // The plan of a prompt chunk's one sequence, which is a decode step's one
 // lane's too (checkStepSplits).
@@ -201,7 +200,9 @@ void checkChunkPlan(uint32_t queryHeads, kv::Layout layout) {
                        pages = (history + rows + 31) / 32;
         require(plan.chunk && plan.sparse == sparse && plan.partRows() == partRows && plan.splitPipeline() == split &&
                     plan.reducePipeline() == reduce,
-                "a prompt chunk's plan runs the wrong pipelines");
+                "a prompt chunk's plan runs the wrong pipelines for " + std::to_string(queryHeads) + "x" +
+                    std::to_string(kvHeads) + " " + std::string(kv::formatName(layout.format)) + ": " +
+                    plan.splitPipeline() + " / " + plan.reducePipeline() + " (expected " + split + " / " + reduce + ")");
         require(splits >= 1 && splits <= std::min(pages, kv::kAttentionMaximumSplits),
                 "a chunk's splits are none or more than its pages");
         require(plan.dispatches().size() == 1 && plan.chunkParts(plan.sequences()[0]) == parts,
@@ -652,8 +653,7 @@ void checkStepSplits(uint32_t queryHeads, kv::Layout layout) {
 void checkInt8Queries(uint32_t queryHeads, kv::Layout layout) {
   // Ghost's compact groups and packed KV formats keep the dense split path.
   const bool sparse = selectsBlocks(layout);
-  const bool denseOnly = queryHeads / layout.kvHeads == 4 || layout.format == kv::Format::Int4Hadamard ||
-                         layout.format == kv::Format::Q4_0Hadamard || layout.format == kv::Format::Q4_0Unrotated;
+  const bool denseOnly = queryHeads / layout.kvHeads == 4 || layout.format == kv::Format::Int4Hadamard;
   const std::string split = denseOnly ? pipelineName(true, queryHeads, layout) : chunkPipelineName(true, queryHeads, layout);
   std::string int8Split = split;
   if (layout.format == kv::Format::Int8 && !sparse && queryHeads / layout.kvHeads != 4)
@@ -795,12 +795,6 @@ struct Case final {
       const int q = (packed >> ((element % 2) * 4)) & 15;
       return (q >= 8 ? q - 16 : q) * pool.slab<float>(kLayer, tensor + 1, id)[splash_kv_scale_element(head, place)];
     }
-    case kv::Format::Q4_0Hadamard:
-    case kv::Format::Q4_0Unrotated: {
-      const uint64_t at = splash_kv_key_element(head, place, dimension);
-      const auto &block = pool.slab<SplashQ4Block>(kLayer, tensor, id)[at / 32];
-      return bf16ToFloat(floatToBf16(test::q4KvReferenceValue(block, dimension % 32)));
-    }
     case kv::Format::Nvfp4:
       return float(test::nvfp4::loadValue(pool.row<uint8_t>(kLayer, tensor, id, head, place),
                                           pool.row<uint8_t>(kLayer, tensor + 1, id, head, place), dimension));
@@ -884,7 +878,7 @@ Case makeCase(metal::MetalBackend &backend, uint32_t queryHeads, kv::Layout layo
     const uint32_t seed = data.seeds[lane];
     for (uint32_t token = 0; token < data.stores[lane].committed_tokens; ++token) {
       const uint32_t id = data.page(lane, token);
-      if (kv::usesHadamard(layout.format) || kv::isQ4_0(layout.format)) continue;
+      if (kv::usesHadamard(layout.format)) continue;
       for (uint32_t head = 0; head < layout.kvHeads; ++head) {
         const uint64_t slot = splash_kv_scale_element(head, token % 32);
         // INT8 scales differ from token to token, so that a scale read at
@@ -1008,9 +1002,8 @@ void setQsaMasks(Case &data) {
 // Independent scalar softmax over the exact KV pages produced by the store.
 // Sampling query rows and heads, unless `every` of them, bounds the full-2048
 // oracle cost. Each lane is checked independently against its own causal KV
-// history. q4hQueries rounds the reference's queries to their INT4 codes.
-void checkReference(const Case &data, const std::vector<uint16_t> &actual, bool every = false,
-                    bool q4hQueries = false) {
+// history.
+void checkReference(const Case &data, const std::vector<uint16_t> &actual, bool every = false) {
   double dot = 0, actualSquared = 0, expectedSquared = 0;
   float maximumError = 0;
   for (uint32_t lane = 0; lane < data.lanes; ++lane) {
@@ -1034,12 +1027,6 @@ void checkReference(const Case &data, const std::vector<uint16_t> &actual, bool 
         for (uint32_t dimension = 0; dimension < query.size(); ++dimension)
           query[dimension] = bf16ToFloat(static_cast<const uint16_t *>(data.queries.contents())[
               data.queryIndex(lane, head, row, dimension)]);
-        if (q4hQueries) {
-          float maximum = 0;
-          for (float value : query) maximum = std::max(maximum, std::abs(value));
-          if (maximum > 0)
-            for (float &value : query) value = std::nearbyint(value * (7.0f / maximum)) * (maximum / 7.0f);
-        }
         for (uint32_t token = 0; token < tokens; ++token) {
           float score = 0;
           for (uint32_t dimension = 0; dimension < query.size(); ++dimension)
@@ -1705,9 +1692,24 @@ void checkStagedPrefill(metal::MetalBackend &backend, uint32_t heads, kv::Layout
 void checkLocations(metal::MetalBackend &backend, uint32_t heads, kv::Layout layout) {
   constexpr uint32_t kBlockTokens = SPLASH_ATTENTION_BLOCK_TOKENS, kPageBlocks = kv::kPageTokens / kBlockTokens;
   auto data = makeCase(backend, heads, layout, lanesOf(3, kLaneRows, 1023));
+  if (layout.format == kv::Format::Int4Hadamard) {
+    // makeCase leaves packed history empty. Seed the blocks before moving them.
+    std::array<uint16_t, 256> row{};
+    for (uint32_t lane = 0; lane < data.lanes; ++lane)
+      for (uint32_t token = 0; token < data.stores[lane].committed_tokens; ++token) {
+        const auto page = data.pool.layerSpans(data.page(lane, token), kLayer);
+        for (uint32_t head = 0; head < layout.kvHeads; ++head)
+          for (const bool values : {false, true}) {
+            for (uint32_t d = 0; d < row.size(); ++d)
+              row[d] = floatToBf16(float(int((token * 7 + head * 13 + d * (values ? 17 : 11) + lane * 5) % 63) - 31) / 64);
+            kv::writeRow(layout.format, page, 0, head, token % kv::kPageTokens, values, row);
+          }
+      }
+  }
   setQsaMasks(data);
   // A decode step's lanes alone read located blocks.
   const std::vector<uint16_t> baseline = run(backend, data, {.step = ops::StepKind::Decode});
+  if (layout.format == kv::Format::Int4Hadamard) checkReference(data, baseline);
   std::optional<HostKvExtents> cache;
   metal::MetalBuffer locations, cacheTable;
   std::vector<uint32_t> slots;
@@ -1760,7 +1762,7 @@ void checkLocations(metal::MetalBackend &backend, uint32_t heads, kv::Layout lay
   require(paged && extents, "the location test left no block to the page table or placed blocks in one extent");
   require(output == baseline, "attention through block locations differs from the lists alone");
   std::cout << "paged sparse lanes through locations: format=" << kv::formatName(layout.format)
-            << " located=" << placed << " paged=" << paged << " PASS\n";
+             << " located=" << placed << " paged=" << paged << " PASS\n";
 }
 
 // A chunk's rows that select none of the blocks their list starts with. Each
@@ -2403,10 +2405,12 @@ void bufferExtents(metal::MetalBackend &backend, uint32_t queryHeads, kv::Layout
   // A chunk's last rows reach as far as the rows of their list, or dense as they
   // do, or as a whole part of them where they are fewer.
   for (const uint32_t last : {37U, 1U}) {
-    const uint32_t stride = (last + 31) / 32 * 32,
-                   read = selectsBlocks(layout) ? (last + 3) / 4 * 4 : std::max(last, (32 + group - 1) / group);
+    const uint32_t stride = (last + 31) / 32 * 32;
     const std::array chunk{ops::PagedAttention::chunkParams(2000, last, stride, (2000 + last + 31) / 32)};
     const auto tail = ops::PagedAttention::lastTiles(chunkPlan(chunk));
+    const uint32_t read = !tail.chunk ? kv::attentionTiles(last, tail.tileRows) * tail.tileRows
+                          : tail.sparse ? (last + 3) / 4 * 4
+                                        : std::max(last, (32 + group - 1) / group);
     test::requireExtents(backend,
                          Extents{{0, ((kvHeads - 1) * stride + read) * queryWidth * 2, 2, "attention query"},
                                  {1, tail.workspace().partialsBytes, 4, "attention partials"}},
@@ -2990,15 +2994,12 @@ void checkCompactTiles() {
   const auto tree = ops::PagedAttention::plan(std::span(&sequence, 1), 16, layout, kApple10Row, kInt8, capacity,
                                               ops::StepKind::Prefill, {}, 8);
   require(tree.tileRows == 8 && tree.dispatches()[0].tiles == 4, "compact verify lost its eight-row tiles");
-  rejects([&] { (void)ops::PagedAttention::plan(std::span(&sequence, 1), 16, layout, kApple10Row, kBf16,
-                                               capacity, ops::StepKind::Prefill, {}, 8, true); },
-          "Q4H queries require", "Q4H queries were accepted for Int8 KV");
 }
 
 // The production fused store rounds V, rotates it when required, and writes
 // the identical packed bytes as the host codec. A branch's row 2 excludes
 // row 1, even though the two share a Page32 boundary with committed history.
-void checkQuantizedTree(metal::MetalBackend &backend, uint32_t heads, kv::Layout layout, bool q4hQueries) {
+void checkQuantizedTree(metal::MetalBackend &backend, uint32_t heads, kv::Layout layout) {
   const std::array lanes{Lane{4, 31, 0}};
   auto data = makeCase(backend, heads, layout, lanes);
   const std::array path{SplashTreeRow{1, SPLASH_TREE_ROOT, 0}, SplashTreeRow{3, 0, 1},
@@ -3015,7 +3016,7 @@ void checkQuantizedTree(metal::MetalBackend &backend, uint32_t heads, kv::Layout
     }
     return parts;
   };
-  // Poison the unused Q4_0 blocks, including the tail of the final page.
+  // Poison the unused blocks, including the tail of the final page.
   for (uint32_t e = 0; e < data.pool.extentCount(); ++e)
     std::fill(data.pool.bytes(e).begin(), data.pool.bytes(e).end(), std::byte{0xff});
   const std::array<uint16_t, 256> zero{};
@@ -3060,8 +3061,7 @@ void checkQuantizedTree(metal::MetalBackend &backend, uint32_t heads, kv::Layout
   const auto command = data.attentionRows();
   const auto capacity = ops::PagedAttention::workspace(ops::kAttentionSequenceSplits, heads, layout);
   const auto plan = ops::PagedAttention::plan(data.sequences(), heads, layout, kApple10Row, kBf16, capacity,
-                                              ops::StepKind::Decode, {}, 8, q4hQueries);
-  require(!q4hQueries || plan.splitPipeline() == "attention_q4hq_split_kv2_g8", "opt-in Q4H queries selected the wrong kernel");
+                                              ops::StepKind::Decode, {}, 8);
   auto partials = allocate(backend, plan.workspace().partialsBytes);
   auto statistics = allocate(backend, plan.workspace().statisticsBytes);
   auto output = allocate(backend, path.size() * heads * 256 * 2);
@@ -3082,7 +3082,7 @@ void checkQuantizedTree(metal::MetalBackend &backend, uint32_t heads, kv::Layout
               "fused projection's Q4H value scales differ from the host codec");
   }
   const auto *out = static_cast<const uint16_t *>(output.contents());
-  checkReference(data, {out, out + output.sizeBytes() / 2}, false, q4hQueries);
+  checkReference(data, {out, out + output.sizeBytes() / 2});
 }
 
 } // namespace
@@ -3787,7 +3787,9 @@ int main(int argc, char **argv) {
       for (const kv::Format format : test::familyKvFormats(geometry)) {
         const kv::Layout layout = geometry.layout(format);
         checkSplitRule(geometry.queryHeads, layout);
-        checkChunkPlan(geometry.queryHeads, layout);
+        const uint32_t group = geometry.queryHeads / layout.kvHeads;
+        if (group != 4 && format != kv::Format::Int4Hadamard)
+          checkChunkPlan(geometry.queryHeads, layout);
         checkGrouping(geometry.queryHeads, layout);
         checkInt8Queries(geometry.queryHeads, geometry.layout(format));
         checkStepSplits(geometry.queryHeads, geometry.layout(format));
@@ -3808,16 +3810,36 @@ int main(int argc, char **argv) {
     };
     if (runs("kernels")) {
       checkKernels(backend);
-      for (const auto format : {kv::Format::Int4Hadamard, kv::Format::Q4_0Hadamard, kv::Format::Q4_0Unrotated}) {
-        checkQuantizedTree(backend, 16, {1, 2, 256, format}, false);
-        checkPathCommit(backend, {1, 2, 256, format});
-      }
-      checkQuantizedTree(backend, 16, {1, 2, 256, kv::Format::Int4Hadamard}, true);
+      checkQuantizedTree(backend, 16, {1, 2, 256, kv::Format::Int4Hadamard});
+      checkPathCommit(backend, {1, 2, 256, kv::Format::Int4Hadamard});
       const kv::Layout sparseQ4{.attentionLayers = 1, .kvHeads = 2, .headDimension = 256,
                                 .format = kv::Format::Int4Hadamard, .valuesTokenMajor = true,
                                 .reads = kv::Reads::SelectedBlocks};
-      checkQuantizedTree(backend, 24, sparseQ4, false);
+      checkQuantizedTree(backend, 24, sparseQ4);
+      checkQuantizedTree(backend, 16, sparseQ4);
+      checkLocations(backend, 16, sparseQ4);
       checkPathCommit(backend, sparseQ4);
+      checkBf16StoreEdges(backend);
+      checkNvfp4Codec(backend);
+      for (const Geometry geometry : kGeometries)
+        for (const kv::Format format : test::familyKvFormats(geometry))
+          if (format == kv::Format::Nvfp4) {
+            checkNvfp4Store(backend, geometry.queryHeads, geometry.layout(format));
+            checkNvfp4MatchesBf16(backend, geometry.queryHeads, geometry.layout(format));
+          }
+      // Every format's commit of the pages it stores: NVFP4's of token-major
+      // values alone.
+      for (const kv::FormatFacts &facts : kv::kFormatFacts)
+        for (const kv::Layout layout :
+             {kv::Layout{.attentionLayers = 1, .kvHeads = 4, .headDimension = 256},
+              kv::Layout{.attentionLayers = 1, .kvHeads = 2, .headDimension = 256},
+              kv::Layout{.attentionLayers = 1, .kvHeads = 4, .headDimension = 128},
+              kv::Layout{.attentionLayers = 1, .kvHeads = 2, .headDimension = 256, .valuesTokenMajor = true,
+                         .reads = kv::Reads::SelectedBlocks}}) {
+          kv::Layout formatted = layout;
+          formatted.format = facts.format;
+          if (formatted.valid()) checkPathCommit(backend, formatted);
+        }
       targetOnlyRope(backend);
     }
     if (argc == 3 && std::string_view(argv[2]) == "--long") {

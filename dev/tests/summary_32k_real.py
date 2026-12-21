@@ -92,7 +92,7 @@ def main():
     )
     parser.add_argument(
         "--kv-format",
-        choices=("int8", "bf16", "q4h", "q4_0", "q4_0_unrotated"),
+        choices=("int8", "bf16", "q4h"),
         default="int8",
     )
     args = parser.parse_args()

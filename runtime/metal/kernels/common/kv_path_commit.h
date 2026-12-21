@@ -33,10 +33,9 @@ inline void splash_path_commit_phase(device const SplashKvPage *page_table, uint
     const uint source_place = from % SplashKvPageTokens, target_place = to % SplashKvPageTokens;
     const SplashKvPageTensors<CacheElement> source = addressing.page(page_table[from / SplashKvPageTokens]);
     const SplashKvPageTensors<CacheElement> target = addressing.page(page_table[to / SplashKvPageTokens]);
-    if constexpr (Bytes::Packed4 || Bytes::Blocked4) {
-      // A packed format's row moves in its own units: two dimensions a byte
-      // (q4h's adjacent nibbles) or a whole 18-byte block (Q4_0).
-      constexpr uint Elements = Bytes::Blocked4 ? 32u : SPLASH_Q4H_VALUES_PER_BYTE;
+    if constexpr (Bytes::Packed4) {
+      // A packed format's row moves two dimensions a byte (q4h's adjacent nibbles).
+      constexpr uint Elements = SPLASH_Q4H_VALUES_PER_BYTE;
       if (dimension % Elements == 0) {
         const uint src = (source_place * HeadDim + dimension) / Elements;
         const uint dst = (target_place * HeadDim + dimension) / Elements;

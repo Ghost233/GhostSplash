@@ -97,45 +97,26 @@ ATTENTION_QKV_NOPE(attention_q8_qkv_kv2_g16_d128_nope_e5_f32, 32, 2, 128, true, 
                    RmsEpsilonE5, true)
 ATTENTION_QKV_NOPE(attention_bf16_qkv_kv2_g16_d128_nope_e5_f32, 32, 2, 128, true, float, bfloat, false,
                    RmsEpsilonE5, true)
-// Ghost's KV formats and compact geometries: Q4H and both standard Q4_0
-// rotations, two/16-row compact tiles and eight-query Q4H projections.
+// Ghost's KV formats and compact geometries: Q4H, two/16-row compact tiles
+// and eight-query Q4H projections.
 #define ATTENTION_QKV_IMPL(Name, QHeads, KHeads, HeadDim, RotaryPairs, Gated, W, CacheElement, ValuesTokenMajor, Rotate) \
   ATTENTION_QKV(Name, QHeads, KHeads, HeadDim, RotaryPairs, Gated, W, CacheElement, ValuesTokenMajor, RmsEpsilon, false, Rotate)
 ATTENTION_QKV_IMPL(attention_q4h_qkv, 24, 4, 256, 32, true, bfloat, uchar, false, true)
-ATTENTION_QKV_IMPL(attention_q4_0h_qkv, 24, 4, 256, 32, true, bfloat, SplashQ4Block, false, true)
-ATTENTION_QKV(attention_q4_0_qkv, 24, 4, 256, 32, true, bfloat, SplashQ4Block, false)
 ATTENTION_QKV_IMPL(attention_q4h_qkv_f32, 24, 4, 256, 32, true, float, uchar, false, true)
-ATTENTION_QKV_IMPL(attention_q4_0h_qkv_f32, 24, 4, 256, 32, true, float, SplashQ4Block, false, true)
-ATTENTION_QKV(attention_q4_0_qkv_f32, 24, 4, 256, 32, true, float, SplashQ4Block, false)
 ATTENTION_QKV_IMPL(attention_q4h_qkv_kv2_g8, 16, 2, 256, 32, true, bfloat, uchar, false, true)
-ATTENTION_QKV_IMPL(attention_q4_0h_qkv_kv2_g8, 16, 2, 256, 32, true, bfloat, SplashQ4Block, false, true)
-ATTENTION_QKV(attention_q4_0_qkv_kv2_g8, 16, 2, 256, 32, true, bfloat, SplashQ4Block, false)
 ATTENTION_QKV_IMPL(attention_q4h_qkv_kv2_g8_f32, 16, 2, 256, 32, true, float, uchar, false, true)
-ATTENTION_QKV_IMPL(attention_q4_0h_qkv_kv2_g8_f32, 16, 2, 256, 32, true, float, SplashQ4Block, false, true)
-ATTENTION_QKV(attention_q4_0_qkv_kv2_g8_f32, 16, 2, 256, 32, true, float, SplashQ4Block, false)
 ATTENTION_QKV_IMPL(attention_q4h_qkv_kv2_g16, 32, 2, 256, 32, true, bfloat, uchar, false, true)
-ATTENTION_QKV_IMPL(attention_q4_0h_qkv_kv2_g16, 32, 2, 256, 32, true, bfloat, SplashQ4Block, false, true)
-ATTENTION_QKV(attention_q4_0_qkv_kv2_g16, 32, 2, 256, 32, true, bfloat, SplashQ4Block, false)
 ATTENTION_QKV_IMPL(attention_q4h_qkv_kv2_g16_f32, 32, 2, 256, 32, true, float, uchar, false, true)
-ATTENTION_QKV_IMPL(attention_q4_0h_qkv_kv2_g16_f32, 32, 2, 256, 32, true, float, SplashQ4Block, false, true)
-ATTENTION_QKV(attention_q4_0_qkv_kv2_g16_f32, 32, 2, 256, 32, true, float, SplashQ4Block, false)
 ATTENTION_QKV_FORMATS(_kv2_g4, 8, 2, 256, 32, true, bfloat, false)
 ATTENTION_QKV_IMPL(attention_q4h_qkv_kv2_g4, 8, 2, 256, 32, true, bfloat, uchar, false, true)
-ATTENTION_QKV_IMPL(attention_q4_0h_qkv_kv2_g4, 8, 2, 256, 32, true, bfloat, SplashQ4Block, false, true)
-ATTENTION_QKV(attention_q4_0_qkv_kv2_g4, 8, 2, 256, 32, true, bfloat, SplashQ4Block, false)
 ATTENTION_QKV_FORMATS(_kv2_g4_f32, 8, 2, 256, 32, true, float, false)
 ATTENTION_QKV_IMPL(attention_q4h_qkv_kv2_g4_f32, 8, 2, 256, 32, true, float, uchar, false, true)
-ATTENTION_QKV_IMPL(attention_q4_0h_qkv_kv2_g4_f32, 8, 2, 256, 32, true, float, SplashQ4Block, false, true)
-ATTENTION_QKV(attention_q4_0_qkv_kv2_g4_f32, 8, 2, 256, 32, true, float, SplashQ4Block, false)
 ATTENTION_QKV_FORMATS(_kv4_g4, 16, 4, 256, 32, true, bfloat, false)
 ATTENTION_QKV_IMPL(attention_q4h_qkv_kv4_g4, 16, 4, 256, 32, true, bfloat, uchar, false, true)
-ATTENTION_QKV_IMPL(attention_q4_0h_qkv_kv4_g4, 16, 4, 256, 32, true, bfloat, SplashQ4Block, false, true)
-ATTENTION_QKV(attention_q4_0_qkv_kv4_g4, 16, 4, 256, 32, true, bfloat, SplashQ4Block, false)
 ATTENTION_QKV_FORMATS(_kv4_g4_f32, 16, 4, 256, 32, true, float, false)
 ATTENTION_QKV_IMPL(attention_q4h_qkv_kv4_g4_f32, 16, 4, 256, 32, true, float, uchar, false, true)
-ATTENTION_QKV_IMPL(attention_q4_0h_qkv_kv4_g4_f32, 16, 4, 256, 32, true, float, SplashQ4Block, false, true)
-ATTENTION_QKV(attention_q4_0_qkv_kv4_g4_f32, 16, 4, 256, 32, true, float, SplashQ4Block, false)
 ATTENTION_QKV_IMPL(attention_q4h_qkv_kv2_g12_vt_f32, 24, 2, 256, 32, true, float, uchar, true, true)
+ATTENTION_QKV_IMPL(attention_q4h_qkv_kv2_g8_vt_f32, 16, 2, 256, 32, true, float, uchar, true, true)
 #undef ATTENTION_QKV_IMPL
 #undef ATTENTION_QKV_FORMATS
 #undef ATTENTION_QKV_NOPE

@@ -40,10 +40,10 @@ for option in --histories --rows --lanes --repeat --shapes --phases --compare-me
     reject "$option requires a value" "$option"
 done
 reject '--phases takes both, verify or prefill' --phases typo
-for value in q2 q4 fp16 ''; do
-    reject '--kv-format takes int8, bf16, nvfp4, q4_0 or q4_0_unrotated' --kv-format "$value"
+for value in q2 q4 q4_0 q4_0_unrotated fp16 ''; do
+    reject '--kv-format takes int8, bf16 or nvfp4' --kv-format "$value"
 done
-for format in int8 bf16 nvfp4 q4_0 q4_0_unrotated; do
+for format in int8 bf16 nvfp4; do
     reject 'unknown option --sentinel' --shapes 4b --kv-format "$format" --sentinel 1
 done
 reject '--qsa takes shared, independent, overlapping, pages or indexer' --qsa typo

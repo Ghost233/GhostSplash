@@ -523,9 +523,10 @@ enum class PrefillTensor : uint32_t {
   LinearSums,
   // The rotated input of a rotated projection (ops::LinearScratch::rotated).
   LinearRotated,
-  // The rows of a projection's LoRA update (ops::LinearScratch).
+  // Scratch for LoRA and explicit projection activations.
   LinearLoraDown,
   LinearLoraRows,
+  LinearActivation,
   // A prefill group's scratch GDN cell, which carries the state from a chunk
   // to the next when the lane's cells cannot (Runtime's prefill groups): one
   // layer's convolution and recurrent state, and the auxiliary
@@ -959,6 +960,9 @@ public:
     linearScratch_.rotated = allocate(linearSize.rotated, metal::BufferStorage::Private, "linear-rotated");
     linearScratch_.loraDown = allocate(linearSize.loraDown, metal::BufferStorage::Private, "linear-lora-down");
     linearScratch_.loraRows = allocate(linearSize.loraRows, metal::BufferStorage::Private, "linear-lora-rows");
+    linearScratch_.activation = allocate(linearSize.activation, metal::BufferStorage::Private, "linear-activation");
+    if (linearSize.counters)
+      std::memset(linearScratch_.counters.contents(), 0, linearSize.counters);
     bytes_ = decodeArenaBytes(geometry_, operators);
     writeConstants();
   }

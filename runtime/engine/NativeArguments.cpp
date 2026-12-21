@@ -163,9 +163,6 @@ NativeArguments parseNativeArguments(int argc, const char *const *argv) {
       const std::optional<kv::Format> format = kv::parseFormat(value);
       if (!format) throw UsageError("--kv-format requires " + kv::formatChoices());
       result.kvFormat = *format;
-    } else if (option == "--experimental-quantized-ffn") {
-      result.ffnLoading.mode = parseSwitch(option, value)
-          ? model::FfnWeightMode::Quantized : model::FfnWeightMode::FullFp16;
     } else if (option == "--state-format") {
       if (value != "fp32" && value != "bf16")
         throw UsageError("--state-format requires fp32 or bf16");
@@ -250,26 +247,12 @@ NativeArguments parseNativeArguments(int argc, const char *const *argv) {
       result.aneFfn.recovery.maximumIdleWatts = parseRange(option, value, std::numeric_limits<double>::max());
     } else if (option == "--ane-recovery-max-power-percent") {
       result.aneFfn.recovery.maximumPowerPercent = parseRange(option, value, 100);
-    } else if (option == "--prompt-lookup") {
-      result.optionalFeatures.promptLookup = parseSwitch(option, value);
-    } else if (option == "--compact-draft-head") {
-      result.optionalFeatures.compactDraftHead = parseSwitch(option, value);
-    } else if (option == "--fast-topk") {
-      result.optionalFeatures.fastTopK = parseSwitch(option, value);
-    } else if (option == "--compact-draft-ranking") {
-      if (value.empty()) throw UsageError("--compact-draft-ranking requires a file");
-      result.optionalFeatures.compactRanking = std::filesystem::absolute(std::filesystem::path(value));
-    } else if (option == "--prompt-lookup-min-match" || option == "--compact-draft-capacity") {
-      uint32_t number = 0;
-      if (!parsePositive(value, number)) throw UsageError(std::string(option) + " requires a positive integer");
-      if (option == "--prompt-lookup-min-match") result.optionalFeatures.lookupMinimumMatch = number;
-      else result.optionalFeatures.compactCapacity = number;
     } else if (option == "--activations") {
       const auto precision = ops::parseActivationPrecision(value);
-      if (!precision) throw UsageError("--activations requires auto, bf16 or q4h");
+      if (!precision) throw UsageError("--activations requires auto, bf16 or int8");
       result.activations = *precision;
-      result.int8Activations = *precision == ops::ActivationPrecision::Auto ? ops::Int8Activations::On
-                                                                            : ops::Int8Activations::Off;
+      result.int8Activations = (*precision == ops::ActivationPrecision::Auto || *precision == ops::ActivationPrecision::Int8)
+          ? ops::Int8Activations::On : ops::Int8Activations::Off;
     } else if (option == "--weights") {
       if (value != "auto" && value != "original")
         throw UsageError("--weights requires original or auto");
@@ -295,7 +278,6 @@ NativeArguments parseNativeArguments(int argc, const char *const *argv) {
     }
   }
   try {
-    result.optionalFeatures.validate();
     const auto given = AneFfnSetting::fromGiven(aneShare, aneRows);
     result.aneFfn.given = given.given;
     result.neuralEngine = result.neuralEngine && given.enabled;
@@ -313,8 +295,6 @@ NativeArguments parseNativeArguments(int argc, const char *const *argv) {
     throw UsageError("--cache-history-spacing requires an SSD cache, which MAX_CACHE_DISK_BYTES 0 turns off");
   if (!result.cacheRoot.empty() && !result.persistentCache)
     throw UsageError("--cache-dir requires --persistent-cache on");
-  if (result.activations == ops::ActivationPrecision::Query4 && result.kvFormat != kv::Format::Int4Hadamard)
-    throw UsageError("--activations q4h requires --kv-format q4h");
   result.modelRoot = requireModelRoot(argv[2]);
   model::ModelDescriptor inspected = inspectModel(result.modelRoot, loopAdapter);
   result.maxContext = parseMaxContext(argv[3]);
@@ -323,11 +303,8 @@ NativeArguments parseNativeArguments(int argc, const char *const *argv) {
   } catch (const std::invalid_argument &error) {
     throw UsageError(std::string("MAX_CONTEXT: ") + error.what());
   }
-  if (result.activations == ops::ActivationPrecision::Query4 && result.model.family() != model::Qwen3_6MoeLayout{}.family)
-    throw UsageError("--activations q4h only supports Qwen3.6-35B-A3B generation");
-  if (result.ffnLoading.mode == model::FfnWeightMode::Quantized &&
-      result.model.family() != model::Qwen3_5_4BLayout{}.family)
-    throw UsageError("--experimental-quantized-ffn only supports Qwen3.5-4B generation");
+  if (ops::explicitQuantizedActivations(result.activations) && result.model.family() != model::kQwen4_35BLayout.family)
+    throw UsageError("explicit int8 activation mode supports Qwen4-35B-A3B generation");
   if (result.model.hasDraft() && !std::filesystem::is_directory(result.modelRoot / "draft"))
     throw ModelRootError("MODEL_DIRECTORY must hold the model's draft/ directory for this model");
   // A relaunch's context is one its first engine served: MAX_CONTEXT at

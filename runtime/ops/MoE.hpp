@@ -470,6 +470,9 @@ struct MoeConfig final {
   // matrix tile or the int8 passes runs in turn, a divisor of the hidden
   // size's; one where the passes chain (selectMoe).
   uint8_t downColumnTiles = 1;
+  // Explicit activation precision: Int8 rounds bf16 projection inputs to int8
+  // grids on their bf16 paths (MoE::addRouting, addExperts).
+  ActivationPrecision activations = ActivationPrecision::Bf16;
   bool operator==(const MoeConfig &) const = default;
 };
 

@@ -185,9 +185,7 @@ struct ComputeDispatch {
   // The values of the function's uint function constants at indices 0 up,
   // which specialize its pipeline: a pipeline per name and values.
   std::vector<uint32_t> constants = {};
-  // Host-only metadata, appended to preserve existing aggregate initializers.
-  std::string attribution{};
-  uint32_t logicalRows = 0;
+  // End the current Metal command buffer after this dispatch.
   bool commandBufferBoundaryAfter = false;
 };
 
@@ -304,20 +302,6 @@ struct EventStep {
 struct Command {
   std::span<const ComputeDispatch> dispatches;
   std::span<const EventStep> events;
-};
-
-struct DispatchTimestamp final {
-  std::string pipelineName, attribution;
-  uint32_t logicalRows = 0;
-  uint64_t beginTicks = 0, endTicks = 0;
-  bool followsEventWait = false;
-};
-struct CommandTimestampProfile final {
-  std::vector<DispatchTimestamp> dispatches;
-  double gpuSpanSeconds = 0;
-  bool encoderBoundarySamples = false;
-  bool valid = false;
-  std::string error;
 };
 
 struct CommandTiming {
@@ -590,12 +574,6 @@ public:
   // dispatches would compile. Validates them as submission does and throws
   // as it would, but encodes and commits nothing.
   void preparePipelines(std::span<const ComputeDispatch> dispatches);
-  // Called on the submitting thread after a successful commit, without a GPU wait.
-  // The observer must not throw, submit work or retain the borrowed command.
-  void setSubmissionObserver(std::function<void(const Command &)> observer);
-  // Diagnostic only: barriers around samples perturb execution. Resolved at the
-  // existing ticket wait, not by adding host waits. Returns why unavailable.
-  [[nodiscard]] std::string setTimestampObserver(std::function<void(const CommandTimestampProfile &)> observer);
   // The engine is Ready. A pipeline is created the first time a dispatch
   // names it, a command's new ones together, and the submitting thread waits
   // while Metal compiles them if the shader cache is cold: 19 s for the 27B's

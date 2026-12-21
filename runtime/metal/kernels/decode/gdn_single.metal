@@ -91,9 +91,10 @@ kernel void gdn_single_vh32(device const bfloat *packed [[buffer(0)]],
   const float out = float(rows[tid]);
   const float inverse = rms_inverse_of_sums<4>(out * out, HeadDim, reductions, tid, lane, simdgroup);
   const bfloat normalized = bfloat(out * inverse * float(norm[tid]));
-  const float silu = splash_silu(float(packed[ConvDim + head * HeadDim + tid]));
+  const float gate = float(packed[ConvDim + head * HeadDim + tid]);
+  const float gated = (params.flags & GDN_SIGMOID_GATE) != 0 ? splash_sigmoid(gate) : splash_silu(gate);
   const uint outputHead = gdn_output_head<KeyHeads, ValueHeads>(head, (params.flags & GDN_TILED_HEADS) != 0);
-  hidden[outputHead * HeadDim + tid] = bfloat(float(normalized) * silu);
+  hidden[outputHead * HeadDim + tid] = bfloat(float(normalized) * gated);
 }
 
 #define GDN_SINGLE_INSTANCE(name, W) \

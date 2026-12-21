@@ -695,7 +695,6 @@ metal::MetalBuffer AneFfn::rowScales(const Share &share, uint32_t layer, Matrix 
 // leading columns of down's, each 512-channel unit of the ANE's in
 // descending order (ane_ffn_descending).
 void AneFfn::addWeights(metal::CommandGraph &graph, uint32_t layer, uint32_t set) const {
-  const size_t firstDispatch = graph.dispatches().size();
   const std::array<Planes, 3> &source = planes_.at(layer);
   const Share &current = share();
   const Shape &channels = current.shape;
@@ -728,7 +727,6 @@ void AneFfn::addWeights(metal::CommandGraph &graph, uint32_t layer, uint32_t set
         Rotation::Intermediate);
     end -= width;
   }
-  if (current.layers[layer].gate.ffn.trace) graph.attributeFrom(firstDispatch, "target_ffn/ane_weight_staging", 0);
 }
 
 bool AneFfn::begin(Steps steps) {
@@ -788,7 +786,6 @@ void AneFfn::encode(metal::CommandGraph &graph, uint32_t layer, const PrefillFfn
   const auto index = static_cast<uint32_t>(found - current.evaluations.begin());
   // Each command stages layer 0's weights, then each layer the next one's.
   if (!layersAdded_) addWeights(graph, 0, 0);
-  const size_t packFirst = graph.dispatches().size();
   graph.add("ane_ffn_rotate", {ffn.normalized, memory_.signs, memory_.rotated, memory_.tokenScale.buffer},
             AneFfnRotateParams{shape_.hidden}, {rows, 1, 1}, {rotateThreads(shape_.hidden), 1, 1});
   uint32_t channel = 0;
@@ -800,7 +797,6 @@ void AneFfn::encode(metal::CommandGraph &graph, uint32_t layer, const PrefillFfn
     channel += width;
   }
   const GpuPart &part = current.layers[layer];
-  if (part.gate.ffn.trace) graph.attributeFrom(packFirst, "target_ffn/ane_input_pack", rows);
   const uint64_t ready = ane ? handoff_.next() : 0;
   if (ane) graph.signal(handoff_.event(), ready);
   linear_.addSwiGlu(graph, {&part.gate, &part.up, &part.down}, ffn, residual, output, rows);
@@ -814,19 +810,13 @@ void AneFfn::encode(metal::CommandGraph &graph, uint32_t layer, const PrefillFfn
 void AneFfn::join(metal::CommandGraph &graph) {
   const std::optional<Join> step = std::exchange(pending_, std::nullopt);
   if (!step) return;
-  const auto &part = share().layers[layersAdded_ - 1];
-  const bool separate = steps_ == Steps::One && part.gate.ffn.variant == FfnPrefillVariant::Q4KGroupScale;
-  if (step->done && separate) graph.endCommandBuffer();
   if (step->done) graph.wait(handoff_.event(), step->done);
-  const size_t first = graph.dispatches().size();
   const uint32_t tiles = (step->rows + ANE_FFN_TILE - 1) / ANE_FFN_TILE;
   graph.add("ane_ffn_join", {step->output, memory_.partial.buffer, memory_.tokenScale.buffer, memory_.status},
             AneFfnJoinParams{shape_.hidden, memory_.partial.strideBytes / uint32_t{sizeof(_Float16)}, step->rows},
             {tiles, shape_.hidden / ANE_FFN_TILE, 1}, {ANE_FFN_TILE, ANE_FFN_TILE_ROWS, 1});
-  if (part.gate.ffn.trace) graph.attributeFrom(first, "target_ffn/ane_join", step->rows);
   if (step->postNorm)
     Normalization::addRmsResidual(graph, step->output, *step->postNorm, step->residual, shape_.hidden, step->rows);
-  if (separate && layersAdded_ < planes_.size()) graph.endCommandBuffer();
 }
 
 metal::CommandTicket AneFfn::commit(const metal::CommandGraph &graph, metal::CommandCompletion completion) {

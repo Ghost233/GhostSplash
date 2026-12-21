@@ -110,13 +110,13 @@ class MatrixTests(unittest.TestCase):
         result = matrix.plan(self.config)
         self.assertEqual(
             (result["group_count"], result["batch_count"], result["request_count"]),
-            (4800, 14400, 33600),
+            (2880, 8640, 20160),
         )
-        self.assertEqual(len({row["group_id"] for row in result["groups"]}), 4800)
+        self.assertEqual(len({row["group_id"] for row in result["groups"]}), 2880)
         off = [
             row for row in result["groups"] if not row["parameters"]["drafter_enabled"]
         ]
-        self.assertEqual(len(off), 960)
+        self.assertEqual(len(off), 576)
         self.assertTrue(
             all(row["parameters"]["drafter_block_size"] is None for row in off)
         )
@@ -131,10 +131,10 @@ class MatrixTests(unittest.TestCase):
                 document["batch_count"],
                 document["request_count"],
             ),
-            (17, 51, 63),
+            (15, 45, 57),
         )
         rows = document["groups"]
-        self.assertEqual(len({r["group_id"] for r in rows}), 17)
+        self.assertEqual(len({r["group_id"] for r in rows}), 15)
         baseline = rows[0]["parameters"]
         self.assertEqual(
             (
@@ -183,14 +183,14 @@ class MatrixTests(unittest.TestCase):
                 self.config, self.inputs, backend, path, profile="compact"
             )
             records = [json.loads(line) for line in path.read_text().splitlines()]
-        self.assertEqual(counts["complete"], 51)
-        self.assertEqual(len(records), 51)
-        self.assertEqual(backend.call.call_count, 52)
+        self.assertEqual(counts["complete"], 45)
+        self.assertEqual(len(records), 45)
+        self.assertEqual(backend.call.call_count, 46)
         self.assertTrue(all("comparison" in r for r in records))
         summary = matrix.summarize_performance(
             records, self.config, self.inputs, profile="compact"
         )
-        self.assertEqual(len(summary["rows"]), 17)
+        self.assertEqual(len(summary["rows"]), 15)
         self.assertEqual(summary["rows"][0]["changes_percent"]["decode_tok_s"], 0)
         self.assertTrue(summary["coverage_complete"])
         longer = next(
@@ -220,7 +220,7 @@ class MatrixTests(unittest.TestCase):
                     0,
                 )
             call.assert_not_called()
-            self.assertEqual(json.loads(output.read_text())["batch_count"], 51)
+            self.assertEqual(json.loads(output.read_text())["batch_count"], 45)
 
     def test_compact_summary_cli_is_offline_and_keeps_incomplete_rows(self):
         baseline = next(matrix.groups(self.config, "compact"))
@@ -557,7 +557,7 @@ class MatrixTests(unittest.TestCase):
             with redirect_stdout(io.StringIO()):
                 self.assertEqual(matrix.main(["--output", str(output)]), 0)
             call.assert_not_called()
-            self.assertEqual(json.loads(output.read_text())["request_count"], 63)
+            self.assertEqual(json.loads(output.read_text())["request_count"], 57)
 
     def test_mocked_performance_interface_records_all_repeats_and_raw_data(self):
         backend = mock.Mock()

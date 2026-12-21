@@ -66,8 +66,7 @@ int main() {
               "4B target projection does not hold the step rows");
     }
     for (const auto format : {splash::kv::Format::Int8, splash::kv::Format::BFloat16,
-                             splash::kv::Format::Int4Hadamard, splash::kv::Format::Q4_0Hadamard,
-                             splash::kv::Format::Q4_0Unrotated}) {
+                             splash::kv::Format::Int4Hadamard}) {
       const splash::kv::Layout layout{1, 4, 256, format};
       require(splash::ops::PagedAttention::compiles(16, layout, true, 32),
               "4B GQA4 attention was incorrectly excluded");

@@ -391,8 +391,7 @@ public:
   [[nodiscard]] static AttentionPlan plan(std::span<const kv::ChunkedPrefillParams> sequences, uint32_t queryHeads,
                                           kv::Layout layout, const AttentionCalibration &calibration,
                                           Int8Activations int8Activations, AttentionWorkspace capacity, StepKind step,
-                                          AttentionVariant variant = {}, uint32_t tileRows = 0,
-                                          bool q4hQueries = false);
+                                          AttentionVariant variant = {}, uint32_t tileRows = 0);
   // `plan`'s sequences from the tile that holds each one's last row, in their
   // kernels and splits, so that each tile computes what it does in `plan`; or
   // of a chunk the part of each one's last rows, in the splits of a chunk of a

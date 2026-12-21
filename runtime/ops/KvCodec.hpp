@@ -56,24 +56,6 @@ inline Q4hRow quantizeQ4h(std::span<const uint16_t, SPLASH_KV_HEAD_DIMENSION> so
   return row;
 }
 
-inline SplashQ4Block quantizeQ4_0(std::span<const uint16_t, SPLASH_Q4_0_BLOCK_VALUES> source) {
-  float maximum = 0, signedMaximum = 0;
-  for (auto bits : source) {
-    const float value = splash_kv_bf16_to_float(bits);
-    if (std::abs(value) > maximum) { maximum = std::abs(value); signedMaximum = value; }
-  }
-  const float scale = splash_q4_0_scale(signedMaximum);
-  const float inverse = splash_q4_0_inverse(scale);
-  SplashQ4Block block{};
-  const __fp16 half = static_cast<__fp16>(scale);
-  std::memcpy(&block.d, &half, sizeof(half));
-  for (uint32_t d = 0; d < 16; ++d)
-    block.qs[d] = splash_kv_pack_nibbles(
-        splash_q4_0_quantize(splash_kv_bf16_to_float(source[d]), inverse),
-        splash_q4_0_quantize(splash_kv_bf16_to_float(source[d + 16]), inverse));
-  return block;
-}
-
 // The source is one post-RoPE BF16 head. PageStorage supplies the tensor
 // spans of a page; this layer owns every format's rotation and placement.
 inline void writeRow(Format format, std::span<const std::span<std::byte>> page,
@@ -92,13 +74,6 @@ inline void writeRow(Format format, std::span<const std::span<std::byte>> page,
   std::array<uint16_t, SPLASH_KV_HEAD_DIMENSION> rotated{};
   if (usesHadamard(format)) { rotated = rotateRow(source, valueTensor); source = rotated; }
   const auto first = splash_kv_key_element(head, token, 0);
-  if (isQ4_0(format)) {
-    for (uint32_t d = 0; d < source.size(); d += SPLASH_Q4_0_BLOCK_VALUES) {
-      const auto block = quantizeQ4_0(std::span<const uint16_t,32>(source.data() + d, 32));
-      std::memcpy(data.data() + (first + d) / 32 * sizeof(block), &block, sizeof(block));
-    }
-    return;
-  }
   auto scales = page[layer * 4 + uint32_t(valueTensor) * 2 + 1];
   float scale = 0;
   if (format == Format::Int4Hadamard) {

@@ -93,7 +93,8 @@ inline uint2 prefill_int8_walk(uint at, uint2 grid, uint down) {
   }
 #define GGUF_PREFILL_INT8_FORMAT(F, f)                                                                                 \
   GGUF_PREFILL_INT8_KERNEL(F, f, a, EpNone, bfloat) GGUF_PREFILL_INT8_KERNEL(F, f, a_f32, EpNone, float)               \
-  GGUF_PREFILL_INT8_KERNEL(F, f, r, EpResidual, bfloat) GGUF_PREFILL_INT8_KERNEL(F, f, g, EpUpWithGate, bfloat)
+  GGUF_PREFILL_INT8_KERNEL(F, f, r, EpResidual, bfloat) GGUF_PREFILL_INT8_KERNEL(F, f, g, EpUpWithGate, bfloat) \
+  GGUF_PREFILL_INT8_KERNEL(F, f, l, EpHyperLow, bfloat)
 QUANT_PREFILL_INT8_FORMATS(GGUF_PREFILL_INT8_FORMAT)
 #undef GGUF_PREFILL_INT8_FORMAT
 #undef GGUF_PREFILL_INT8_KERNEL

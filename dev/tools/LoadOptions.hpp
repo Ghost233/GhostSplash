@@ -160,7 +160,7 @@ inline void planStreamedParts(metal::MetalBackend &backend, const std::filesyste
       const model::ModelMemoryPlan arenas = model::plannedRuntimeMemory(
           descriptor, target, operators, kvFormat, stateFormat,
           {.experts = experts && streamable.expertBytes, .tableRowBytes = table ? streamable.tableRowBytes : 0},
-          lanes, {}, sharded);
+          lanes, sharded);
       arenaBytes[experts][table] =
           arenas.sharedPrefillPlannedAllocatedBytes + arenas.sharedDecodePlannedAllocatedBytes;
     }

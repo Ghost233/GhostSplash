@@ -546,7 +546,7 @@ def systemone_state_prefix(app, state):
 
 def encode_systemone_prefix(prompt_tokenizer, chat_template, state):
     payload = json.dumps({"evidence": state}, ensure_ascii=False)[:-1]
-    rendered = render_chat_template(
+    rendered, _ = render_chat_template(
         prompt_tokenizer.tokenizer,
         prompt_tokenizer.quote(
             [

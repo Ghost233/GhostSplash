@@ -22,7 +22,7 @@ inline void splash_attention_split_phase(
     constant SplashAttentionSplits &splits, constant ulong *page_tables,
     threadgroup float *scores, threadgroup bfloat *probabilities,
     threadgroup float *row_max, threadgroup float *row_sum, threadgroup float *previous_scale,
-    threadgroup atomic_uint *rescale, uint3 group, uint thread_index, threadgroup bfloat *stage) {
+    threadgroup atomic_uint *rescale, uint3 group, uint thread_index) {
   constexpr uint Parts = SPLASH_ATTENTION_TILE_PARTS(QueryHeadsPerKVHead);
   static_assert(QueryHeadsPerKVHead <= 16, "a dense tile's parts take a group of at most sixteen");
   static_assert(Parts <= SPLASH_ATTENTION_DENSE_PARTS, "a list holds a place for every part of a dispatch's splits");
@@ -43,7 +43,7 @@ inline void splash_attention_split_phase(
       queries + tile.offset, splash_attention_page_table(page_tables, params, s),
       params.kv, kv_head, tile.first_position, tile.active_rows, tile.splits, split, partials, statistics,
       tile.first_slot + split, scores, probabilities, row_max, row_sum, previous_scale, rescale,
-      splash_attention_tree(params, sequence, rows, tree, tile.first_position), thread_index, stage);
+      splash_attention_tree(params, sequence, rows, tree, tile.first_position), thread_index);
 }
 
 // Reduce: a threadgroup of HeadDim threads per fused row of a tile, group.z
@@ -104,10 +104,9 @@ inline void splash_attention_reduce_phase(
     threadgroup float row_sum[M];                                                                             \
     threadgroup float previous_scale[M];                                                                      \
     threadgroup atomic_uint rescale;                                                                          \
-    alignas(16) threadgroup bfloat stage[is_same<CacheElement, SplashQ4Block>::value ? N * HeadDim : 1];      \
     splash_attention_split_phase<Heads, Group, HeadDim, Window, CacheElement, Int8Queries, TileRows>(         \
         queries, partials, statistics, tree, layout, params, splits, page_tables, scores, probabilities,      \
-        row_max, row_sum, previous_scale, &rescale, group, thread_index, stage);                              \
+        row_max, row_sum, previous_scale, &rescale, group, thread_index);                                    \
   }
 
 #define PAGED_ATTENTION_SPLIT(Name, Heads, Group, HeadDim, Window, CacheElement, Int8Queries)                  \
@@ -123,31 +122,22 @@ inline void splash_attention_reduce_phase(
   PAGED_ATTENTION_SPLIT(attention_bf16_split##Suffix, Heads, Group, HeadDim, Window, bfloat, false)
 SPLASH_ATTENTION_DENSE_GEOMETRIES(PAGED_ATTENTION_SPLITS)
 #undef PAGED_ATTENTION_SPLITS
-// Ghost's KV formats and compact geometries: Q4H, standard Q4_0 (rotated or
-// not), two/16-row compact tiles and q4h queries.
+// Ghost's KV formats and compact geometries: Q4H, two/16-row compact tiles.
 PAGED_ATTENTION_SPLIT_ROWS(attention_q4h_split, 4, 6, 256, 0, uchar, false, 8)
-PAGED_ATTENTION_SPLIT_ROWS(attention_q4_0_split, 4, 6, 256, 0, SplashQ4Block, false, 8)
 PAGED_ATTENTION_SPLIT_ROWS(attention_q4h_split_kv2_g8, 2, 8, 256, 0, uchar, false, 8)
-PAGED_ATTENTION_SPLIT_ROWS(attention_q4_0_split_kv2_g8, 2, 8, 256, 0, SplashQ4Block, false, 8)
 PAGED_ATTENTION_SPLIT_ROWS(attention_q4h_split_kv2_g16, 2, 16, 256, 0, uchar, false, 8)
-PAGED_ATTENTION_SPLIT_ROWS(attention_q4_0_split_kv2_g16, 2, 16, 256, 0, SplashQ4Block, false, 8)
 PAGED_ATTENTION_SPLIT_ROWS(attention_q8_split_kv2_g4, 2, 4, 256, 0, int8_t, false, 8)
 PAGED_ATTENTION_SPLIT_ROWS(attention_bf16_split_kv2_g4, 2, 4, 256, 0, bfloat, false, 8)
 PAGED_ATTENTION_SPLIT_ROWS(attention_q4h_split_kv2_g4, 2, 4, 256, 0, uchar, false, 8)
-PAGED_ATTENTION_SPLIT_ROWS(attention_q4_0_split_kv2_g4, 2, 4, 256, 0, SplashQ4Block, false, 8)
 PAGED_ATTENTION_SPLIT_ROWS(attention_q8_split_kv4_g4_r2, 4, 4, 256, 0, int8_t, false, 2)
 PAGED_ATTENTION_SPLIT_ROWS(attention_bf16_split_kv4_g4_r2, 4, 4, 256, 0, bfloat, false, 2)
 PAGED_ATTENTION_SPLIT_ROWS(attention_q4h_split_kv4_g4_r2, 4, 4, 256, 0, uchar, false, 2)
-PAGED_ATTENTION_SPLIT_ROWS(attention_q4_0_split_kv4_g4_r2, 4, 4, 256, 0, SplashQ4Block, false, 2)
 PAGED_ATTENTION_SPLIT_ROWS(attention_q8_split_kv4_g4, 4, 4, 256, 0, int8_t, false, 8)
 PAGED_ATTENTION_SPLIT_ROWS(attention_bf16_split_kv4_g4, 4, 4, 256, 0, bfloat, false, 8)
 PAGED_ATTENTION_SPLIT_ROWS(attention_q4h_split_kv4_g4, 4, 4, 256, 0, uchar, false, 8)
-PAGED_ATTENTION_SPLIT_ROWS(attention_q4_0_split_kv4_g4, 4, 4, 256, 0, SplashQ4Block, false, 8)
 PAGED_ATTENTION_SPLIT_ROWS(attention_q8_split_kv4_g4_r16, 4, 4, 256, 0, int8_t, false, 16)
 PAGED_ATTENTION_SPLIT_ROWS(attention_bf16_split_kv4_g4_r16, 4, 4, 256, 0, bfloat, false, 16)
 PAGED_ATTENTION_SPLIT_ROWS(attention_q4h_split_kv4_g4_r16, 4, 4, 256, 0, uchar, false, 16)
-PAGED_ATTENTION_SPLIT_ROWS(attention_q4_0_split_kv4_g4_r16, 4, 4, 256, 0, SplashQ4Block, false, 16)
-PAGED_ATTENTION_SPLIT(attention_q4hq_split_kv2_g8, 2, 8, 256, 0, uchar, true)
 #undef PAGED_ATTENTION_SPLIT_ROWS
 #undef PAGED_ATTENTION_SPLIT
 

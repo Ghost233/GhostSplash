@@ -4,7 +4,6 @@ import io
 import json
 import os
 import socket
-import subprocess
 import sys
 import tempfile
 import unittest
@@ -40,14 +39,7 @@ class LocalLauncherTests(unittest.TestCase):
             (ROOT / "docs/templates/tiel-miniplus-v2.1.original.jinja").read_text()
         )
 
-    def launch(
-        self,
-        script,
-        *,
-        kv_format="int8",
-        startup_options=(),
-        experimental_quantized_ffn=None,
-    ):
+    def launch(self, script, *, kv_format="int8", startup_options=()):
         text = script.read_text()
         source = text.split("<<'PY'\n", 1)[1].rsplit("\nPY", 1)[0]
         source_line = text.split("<<'PY'\n", 1)[0].count("\n") + 1
@@ -89,14 +81,9 @@ class LocalLauncherTests(unittest.TestCase):
         if script.name == "tielminiplus35ba3bsplash.sh":
             arguments.append(str(self.template))
         arguments.extend(["127.0.0.1", "18004", "262144", "40G", "50G", "4", kv_format])
-        small_qwen = script.name in {"qwen3.54bsplash.sh", "qwen3.54bdflashsplash.sh"}
-        if small_qwen:
-            arguments.extend(
-                [str(self.root / "build/splash"), experimental_quantized_ffn or "on"]
-            )
-        elif script.name == "tielminiplus35ba3bsplash.sh":
-            arguments.append(experimental_quantized_ffn or "off")
         if script.name in {
+            "qwen3.54bsplash.sh",
+            "qwen3.54bdflashsplash.sh",
             "swift1527biq3ssplash.sh",
             "tielcoder35ba3bq4xlsplash.sh",
             "d3litesplash.sh",
@@ -135,10 +122,6 @@ class LocalLauncherTests(unittest.TestCase):
             self.assertEqual(parsed.max_context, 262144)
             self.assertEqual(parsed.queue_size, 4)
             self.assertEqual(parsed.kv_format, kv_format)
-            self.assertEqual(
-                parsed.experimental_quantized_ffn,
-                experimental_quantized_ffn or ("on" if small_qwen else "off"),
-            )
             self.assertTrue(parsed.no_webui)
             self.assertNotIn("--tokenizer", command)
             prepare.assert_called_once()
@@ -198,14 +181,6 @@ class LocalLauncherTests(unittest.TestCase):
                 "on",
                 "--ane-recovery-max-power-percent",
                 "50",
-                "--prompt-lookup",
-                "off",
-                "--compact-draft-head",
-                "off",
-                "--fast-topk",
-                "on",
-                "--compact-draft-ranking",
-                str(self.root / "rank file"),
             ),
         )
         self.assertEqual(parsed.binary, str(binary))
@@ -214,10 +189,6 @@ class LocalLauncherTests(unittest.TestCase):
         self.assertEqual(parsed.ane_power_reference, "6.0")
         self.assertEqual(parsed.ane_power_recovery, "on")
         self.assertEqual(parsed.ane_recovery_max_power_percent, 50)
-        self.assertEqual(parsed.prompt_lookup, "off")
-        self.assertEqual(parsed.compact_draft_head, "off")
-        self.assertEqual(parsed.fast_topk, "on")
-        self.assertEqual(parsed.compact_draft_ranking, self.root / "rank file")
 
     def test_saluki_launcher_is_removed(self):
         self.assertFalse((ROOT / "saluki27biq2mixsplash.sh").exists())
@@ -228,9 +199,6 @@ class LocalLauncherTests(unittest.TestCase):
         self.assertIsNone(args.ple_memory)
         self.assertIsNone(args.expert_memory)
         self.assertTrue(args.disable_ane)
-        self.assertEqual(args.prompt_lookup, "off")
-        self.assertEqual(args.fast_topk, "off")
-        self.assertEqual(args.compact_draft_head, "off")
         changed = self.launch(
             script,
             startup_options=(
@@ -243,7 +211,7 @@ class LocalLauncherTests(unittest.TestCase):
         self.assertEqual(changed.ple_memory, 256 * 1024**2)
         self.assertEqual(changed.expert_memory, "off")
 
-    def test_flash_next_rejects_q4_0_sparse_kv(self):
+    def test_launchers_reject_removed_q4_0_kv(self):
         for kind in ("q4_0", "q4_0_unrotated"):
             with (
                 self.subTest(kind=kind),
@@ -253,61 +221,17 @@ class LocalLauncherTests(unittest.TestCase):
                 self.launch(ROOT / "swift15flashnextsplash.sh", kv_format=kind)
             self.assertEqual(error.exception.code, 2)
 
-    def test_small_qwen_launchers_can_disable_quantized_ffn(self):
-        for name in ("qwen3.54bsplash.sh", "qwen3.54bdflashsplash.sh"):
-            with self.subTest(launcher=name):
-                self.launch(ROOT / name, experimental_quantized_ffn="off")
-
-    def test_shell_quantized_ffn_arguments_ignore_environment_and_validate_values(self):
-        command = [
-            "sh",
-            "-c",
-            '. "$1"; shift; launcher_allow_baseline=1; '
-            'splash_parse_launcher_options "$@"; echo "$experimental_quantized_ffn"',
-            "launcher-test",
-            str(ROOT / "dev/tools/launcher_kv.sh"),
-        ]
-        environment = dict(os.environ, experimental_quantized_ffn="on")
-        for args, code, expected in (
-            ([], 0, "off"),
-            (["--experimental-quantized-ffn", "on"], 0, "on"),
-            (["--experimental-quantized-ffn=off"], 0, "off"),
-            (["--experimental-quantized-ffn"], 2, "requires on or off"),
-            (["--experimental-quantized-ffn", "invalid"], 2, "requires on or off"),
-            (
-                ["--baseline", "--experimental-quantized-ffn", "on"],
-                2,
-                "--baseline requires --experimental-quantized-ffn off",
-            ),
-        ):
-            with self.subTest(args=args):
-                result = subprocess.run(
-                    [*command, *args], capture_output=True, text=True, env=environment
-                )
-                self.assertEqual(result.returncode, code, result.stderr)
-                self.assertIn(expected, result.stdout + result.stderr)
-
     def test_mlx_27b_uses_local_draft_and_forwards_startup_options(self):
         script = ROOT / "qwen3827bmlx4bitsplash.sh"
         parsed = self.launch(script)
-        self.assertEqual(parsed.prompt_lookup, "on")
-        self.assertEqual(parsed.compact_draft_head, "off")
-        self.assertIsNone(parsed.compact_draft_ranking)
         self.assertEqual(parsed.ane_ffn_share, 0.4182)
         self.assertEqual(parsed.ane_power_reference, "auto")
         self.assertEqual(parsed.ane_power_recovery, "on")
         self.assertEqual(parsed.ane_recovery_max_power_percent, 50)
-        self.assertEqual(parsed.fast_topk, "on")
         parsed = self.launch(
             script,
             startup_options=(
                 "--disable-ane",
-                "--prompt-lookup",
-                "off",
-                "--compact-draft-head",
-                "off",
-                "--fast-topk",
-                "off",
                 "--ane-ffn-share",
                 "auto",
                 "--ane-power-recovery",
@@ -317,33 +241,32 @@ class LocalLauncherTests(unittest.TestCase):
             ),
         )
         self.assertTrue(parsed.disable_ane)
-        self.assertEqual(parsed.prompt_lookup, "off")
-        self.assertEqual(parsed.compact_draft_head, "off")
-        self.assertEqual(parsed.fast_topk, "off")
         self.assertIsNone(parsed.ane_ffn_share)
         self.assertEqual(parsed.ane_power_reference, "off")
         self.assertEqual(parsed.ane_power_recovery, "off")
 
-    def test_modern_launchers_default_compact_off_and_require_explicit_public_ranking(
-        self,
-    ):
+    def test_modern_launchers_reject_removed_optional_options(self):
         for name in (
             "swift1527biq3ssplash.sh",
             "d3litesplash.sh",
             "d3minisplash.sh",
         ):
-            with self.subTest(launcher=name):
-                parsed = self.launch(ROOT / name)
-                self.assertEqual(parsed.compact_draft_head, "off")
-                self.assertIsNone(parsed.compact_draft_ranking)
-                parsed = self.launch(
-                    ROOT / name,
-                    startup_options=(
-                        "--compact-draft-ranking",
-                        str(self.root / "public ranking.splash"),
-                    ),
-                )
-                self.assertEqual(parsed.compact_draft_head, "off")
+            for flag in (
+                "--compact-draft-head",
+                "--prompt-lookup",
+                "--prompt-lookup-min-match",
+                "--fast-topk",
+            ):
+                with (
+                    self.subTest(launcher=name, flag=flag),
+                    contextlib.redirect_stderr(io.StringIO()),
+                    self.assertRaises(SystemExit) as error,
+                ):
+                    self.launch(
+                        ROOT / name,
+                        startup_options=(flag, "off"),
+                    )
+                self.assertEqual(error.exception.code, 2)
 
     def test_every_gguf_launcher_first_install_and_server_arguments(self):
         for script in GGUF_SCRIPTS:
@@ -352,12 +275,7 @@ class LocalLauncherTests(unittest.TestCase):
 
     def test_every_gguf_launcher_forwards_each_kv_format(self):
         for script in GGUF_SCRIPTS:
-            formats = (
-                ("int8", "bf16", "q4h")
-                if script.name == "swift15flashnextsplash.sh"
-                else ("int8", "bf16", "q4_0", "q4_0_unrotated", "q4h")
-            )
-            for kv_format in formats:
+            for kv_format in ("int8", "bf16", "q4h"):
                 with self.subTest(script=script.name, kv_format=kv_format):
                     self.launch(script, kv_format=kv_format)
 

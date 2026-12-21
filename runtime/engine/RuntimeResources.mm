@@ -8,7 +8,6 @@
 #include "metal/abi/ExecutionGeometry.h"
 #include "metal/abi/PagedAttention.h"
 #include "model/ExpertStore.hpp"
-#include "model/CompactDraftHead.hpp"
 #include "model/ModelSizing.hpp"
 #include "model/RuntimeArenas.hpp"
 #include "model/WeightStore.hpp"
@@ -610,7 +609,7 @@ RuntimeCacheIdentity makeRuntimeCacheIdentity(std::string_view combinedManifestS
 }
 
 std::string persistentCacheNamespace(const RuntimeCacheIdentity &identity,
-                                     const model::CompositeStateLayout &states, ops::ActivationPrecision activations) {
+                                     const model::CompositeStateLayout &states) {
   const kv::Layout &kv = identity.kvLayout;
   const model::GdnStateLayout &gdn = states.target;
   const model::DraftStateLayout &draft = states.draft;
@@ -621,8 +620,7 @@ std::string persistentCacheNamespace(const RuntimeCacheIdentity &identity,
             << kv.headDimension << ' ' << kv::formatName(kv.format)
             // Dimension-major values add nothing, so dense layouts keep the
             // caches they wrote.
-            << (kv.valuesTokenMajor ? " values-token-major" : "")
-            << (activations == ops::ActivationPrecision::Query4 ? " q4h-queries-v1" : "");
+            << (kv.valuesTokenMajor ? " values-token-major" : "");
   // A block index's pooled keys (kv::Layout::indexDimension), bf16, one a
   // block of SPLASH_ATTENTION_BLOCK_TOKENS tokens. A change to how a block's
   // key is pooled, normalized or rotated changes this line.
@@ -659,7 +657,7 @@ std::string persistentCacheNamespace(const RuntimeCacheIdentity &identity,
       canonical << ' ' << draft.contextTokens(layer);
     canonical << '\n';
   }
-  if (kv.format == kv::Format::Int4Hadamard || kv::isQ4_0(kv.format))
+  if (kv.format == kv::Format::Int4Hadamard)
     canonical << "rotation-quantizer " << kv::storageFormatName(kv.format) << '\n';
   // Without YaRN the line is left out, so the caches written before it
   // existed stay valid. The factor takes the digits that read back as the
@@ -668,7 +666,8 @@ std::string persistentCacheNamespace(const RuntimeCacheIdentity &identity,
     canonical << "rope yarn " << std::setprecision(std::numeric_limits<double>::max_digits10) << rope.factor
               << ' ' << rope.originalContextTokens << '\n';
   // So is auto's activations line: bf16 activations, asked for or a model's default, compute other pages and states.
-  if (identity.activations == ops::Int8Activations::Off) canonical << "activations bf16\n";
+  if (identity.activations != ops::ActivationPrecision::Auto)
+    canonical << "activations " << ops::activationPrecisionName(identity.activations) << '\n';
   // 128 bits name it.
   return model::weightDigest(canonical.str()).substr(0, CacheDirectory::kNamespaceDigits);
 }
@@ -748,10 +747,6 @@ RuntimeResources::create(const RuntimeResourcesConfig &inputConfig,
   const auto startupStarted = AwakeClock::now();
   RuntimeStartupTimings startupTimings;
   RuntimeResourcesConfig config = inputConfig;
-  config.optionalFeatures.validate();
-  if (config.optionalFeatures.compactDraftHead)
-    static_cast<void>(model::readCompactRanking(config.optionalFeatures.compactRanking,
-                                                config.model.capabilities.vocabularySize));
   if (config.aneFfn.recovery.enabled && config.aneFfn.recovery.maximumPowerPercent &&
       config.aneFfn.powerReference.mode == ane::PowerReferenceSetting::Mode::Off)
     throw std::invalid_argument("relative ANE recovery requires --ane-power-reference auto or watts");
@@ -789,7 +784,6 @@ RuntimeResources::create(const RuntimeResourcesConfig &inputConfig,
                                 error.what());
   }
 
-  if (config.submissionObserver) backend->setSubmissionObserver(config.submissionObserver);
   const DeviceCapabilities &device = backend->capabilities();
   if (auto error = device.validationError()) {
     throw RuntimeResourcesError(RuntimeResourceStage::CapabilityValidation,
@@ -973,8 +967,10 @@ RuntimeResources::create(const RuntimeResourcesConfig &inputConfig,
   };
   // One plan owner is used both before allocation and during encoding. The
   // engine lends it to model execution without inspecting its plans.
-  ops::ExecutionPlans operators(device, config.int8Activations.value_or(config.model.activations()),
-                                config.activations == ops::ActivationPrecision::Query4);
+  const auto activations = ops::explicitQuantizedActivations(config.activations) ? config.activations
+      : config.int8Activations.value_or(config.model.activations()) == ops::Int8Activations::On
+          ? ops::ActivationPrecision::Auto : ops::ActivationPrecision::Bf16;
+  ops::ExecutionPlans operators(device, activations);
   // The arenas by what streams of the model, from the geometry its target's
   // files give: whatever streams, its projections are those of its formats.
   const bool sharded = model::ModelMemoryPlan::plannedWithShardedSelection(requestedContextTokens);
@@ -982,8 +978,7 @@ RuntimeResources::create(const RuntimeResourcesConfig &inputConfig,
     try {
       const auto arenas = [&](model::StreamedParts parts) {
         const model::ModelMemoryPlan streamed = model::plannedRuntimeMemory(
-            config.model, target, operators, config.kvFormat, config.stateFormat, parts, lanes,
-            config.optionalFeatures, sharded);
+            config.model, target, operators, config.kvFormat, config.stateFormat, parts, lanes, sharded);
         return streamed.sharedPrefillPlannedAllocatedBytes + streamed.sharedDecodePlannedAllocatedBytes;
       };
       for (const bool table : {false, true}) {
@@ -1010,7 +1005,6 @@ RuntimeResources::create(const RuntimeResourcesConfig &inputConfig,
                                    .expertFloorBytes = plan.expertFloorBytes,
                                    .expertFloorShare = plan.expertFloorShare,
                                    .readers = readers,
-                                   .ffn = config.ffnLoading,
                                    .weights = config.weights};
   };
   model::ModelLoadOptions loadOptions;
@@ -1022,8 +1016,7 @@ RuntimeResources::create(const RuntimeResourcesConfig &inputConfig,
     streamable = model::streamableWeights(config.modelRoot, config.model,
                                           {.streamExperts = true,
                                            .streamTable = config.pleMemory.mode != StreamedSetting::Mode::Off,
-                                           .weights = config.weights},
-                                          config.ffnLoading);
+                                           .weights = config.weights});
     if (!streamable.tableRefusal.empty()) {
       if (config.pleMemory.mode == StreamedSetting::Mode::Size)
         throw RuntimeResourcesError(RuntimeResourceStage::Configuration,
@@ -1072,12 +1065,10 @@ RuntimeResources::create(const RuntimeResourcesConfig &inputConfig,
   model::ModelMemoryPlan modelMemoryPlan, spillModelMemoryPlan;
   const auto planRuntime = [&] {
     modelMemoryPlan = model::plannedRuntimeMemory(loaded, operators, config.kvFormat, config.stateFormat,
-                                                  model::StreamedParts::loaded(loaded), lanes, config.optionalFeatures,
-                                                  sharded);
+                                                  model::StreamedParts::loaded(loaded), lanes, sharded);
     if (kvMaySpill)
       spillModelMemoryPlan = model::plannedRuntimeMemory(loaded, operators, config.kvFormat, config.stateFormat,
-                                                         model::StreamedParts::loaded(loaded, true),
-                                                         lanes, config.optionalFeatures, sharded);
+                                                         model::StreamedParts::loaded(loaded, true), lanes, sharded);
   };
   // Loads the model as loadOptions says, `again` where a store the plan sized
   // is laid out again (below), and plans its runtime memory as it loaded.
@@ -1276,7 +1267,7 @@ RuntimeResources::create(const RuntimeResourcesConfig &inputConfig,
                                              config.buildId, loaded.targetKvLayout(config.kvFormat),
                                              loaded.descriptor.ropeScaling);
     cacheIdentity.cachedStates = !states.target.layers ? "none" : states.target.cachedCodes ? "int8" : "exact";
-    cacheIdentity.activations = operators.linear().int8Activations();
+    cacheIdentity.activations = operators.activationPrecision();
   } catch (const std::exception &error) {
     throw RuntimeResourcesError(RuntimeResourceStage::ModelLoading, error.what(), memoryPlan.breakdown().describe());
   }
@@ -1289,8 +1280,7 @@ RuntimeResources::create(const RuntimeResourcesConfig &inputConfig,
     // opened: its floors can only shrink. A relaunch whose plan spills opens
     // them whatever room the volume has, as the first engine's context it
     // keeps may rest on them.
-    const std::string cacheNamespace =
-        persistentCacheNamespace(cacheIdentity, states, config.activations);
+    const std::string cacheNamespace = persistentCacheNamespace(cacheIdentity, states);
     // The KV files' slots hold a block's parts as the tier lays them out,
     // checksummed by segment when persistent, and the writes of every file
     // hold back while a step waits for reads.
@@ -1496,7 +1486,6 @@ RuntimeResources::create(const RuntimeResourcesConfig &inputConfig,
         std::move(kvTier), std::move(disk.space), std::move(kvPool), std::move(cache),
         std::move(aneFfn), config.kvFormat, config.buildId, config.cancelled, std::move(blockCache),
         std::move(historyStream), config.kvSpillAlways, config.verifyRows));
-    result->optionalFeatures_ = config.optionalFeatures;
     startupTimings.storageSeconds = std::chrono::duration<double>(AwakeClock::now() - storageStarted).count();
     startupTimings.totalSeconds = std::chrono::duration<double>(AwakeClock::now() - startupStarted).count();
     result->startupTimings_ = startupTimings;
@@ -1657,9 +1646,10 @@ model::RuntimeContext RuntimeResources::modelContext() {
   // A start's measured step costs stay beside the split's calibrations.
   const std::string key =
       model::stepCostsKey(model_, *kvPages_, *stateStorage_, operators_, *backend_, cacheIdentity_.buildId) +
-      (operators_.q4hQueries() ? "q4h-queries-v1 " : "");
+      (ops::explicitQuantizedActivations(operators_.activationPrecision())
+           ? std::string(ops::activationPrecisionName(operators_.activationPrecision())) + "-projections " : "");
   return {*backend_, model_, *kvPages_, *stateStorage_, operators_, aneFfn_.get(), blockCache_.get(),
-          historyStream_.get(), verifyRows_, optionalFeatures_, [key](uint32_t lanes) { return ane::recall(key + std::to_string(lanes)); },
+          historyStream_.get(), verifyRows_, [key](uint32_t lanes) { return ane::recall(key + std::to_string(lanes)); },
           [key](uint32_t lanes, std::string_view line) { ane::remember(key + std::to_string(lanes), line); },
           [key](uint32_t lanes) { ane::forget(key + std::to_string(lanes)); },
           memoryPlan_.breakdown().maximumBatchWidth, memoryPlan_.model().footprint.runtime.shardedSelection};

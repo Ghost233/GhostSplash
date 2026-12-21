@@ -7875,7 +7875,7 @@ std::vector<uint8_t> committedKv(const kv::PageStorage &pages, std::span<const u
         const auto span = tensors[tensor];
         if (span.empty()) continue;
         const bool dimensionMajor = tensor == SPLASH_KV_VALUES && !layout.valuesTokenMajor &&
-            layout.format != kv::Format::Int4Hadamard && !kv::isQ4_0(layout.format);
+            layout.format != kv::Format::Int4Hadamard;
         const uint32_t lines = layout.kvHeads * (dimensionMajor ? layout.headDimension : 1);
         const uint64_t stride = span.size() / lines;
         for (uint32_t line = 0; line < lines; ++line)

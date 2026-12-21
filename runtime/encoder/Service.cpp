@@ -123,16 +123,14 @@ int serveEncoder(int argc, char **argv, const std::filesystem::path &metallib, s
       << ",\"max_memory_bytes\":" << maximum << "},\"telemetry\":{\"completed_requests\":" << requests
       << ",\"submission_batches\":" << batchCount << ",\"maximum_submission_batch\":" << maximumBatch << ",\"total_prefill_gpu_seconds\":" << double(gpuMicros) / 1e6
       << ",\"total_input_tokens\":" << inputTokens << ",\"total_prefill_wall_seconds\":" << double(wallMicros) / 1e6 << "},\"features\":{"
-      << "\"drafter\":\"none\",\"ane\":\"off\",\"compact_draft_head\":\"off\",\"fast_topk\":\"off\",\"prompt_lookup\":\"off\","
+      << "\"drafter\":\"none\",\"ane\":\"off\","
       << "\"encoder_option_queries\":" << (selected ? "true" : "false") << ",\"encoder_submit_batch_limit\":" << submitLimit << ",\"causal_prefix_cache\":false},"
       << "\"ane_ffn\":{\"state\":\"off\",\"share\":0,\"minimum_rows\":0,\"reason\":\"GPU encoder\"},"
       << "\"identity\":{\"kv\":{\"format\":\"" << (d3 ? (q4h ? "q4h" : "bf16") : "none") << "\"},\"cache\":{\"build_id\":\"" << buildId << "\"}},"
       << "\"memory_governor\":{\"limit_bytes\":" << maximum << "},"
       << "\"warmup\":{\"detail\":\"typed encoder full/selected-head numerical check\"},"
       << "\"startup_features\":{\"drafter\":\"none\",\"draft_layers\":0,\"draft_block_size\":0,\"draft_tokens\":0,"
-      << "\"prefill_token_budget\":" << SPLASH_PREFILL_TOKEN_BUDGET << ",\"ffn_cache_bytes\":0,\"optional\":{"
-      << "\"prompt_lookup\":false,\"fast_topk\":false,\"compact_draft_head\":false,\"compact_capacity\":0,"
-      << "\"compact_validation_maximum_error\":0,\"compact_coverage_fallbacks\":0,\"compact_request_fallbacks\":0}}}";
+      << "\"prefill_token_budget\":" << SPLASH_PREFILL_TOKEN_BUDGET << ",\"ffn_cache_bytes\":0}}";
     return s.str();
   };
   stopping = false;

@@ -176,6 +176,7 @@ std::array<uint64_t, prefillTensorCount> prefillTensorBytes(const RuntimeGeometr
   put(PrefillTensor::LinearRotated, linear.rotated);
   put(PrefillTensor::LinearLoraDown, linear.loraDown);
   put(PrefillTensor::LinearLoraRows, linear.loraRows);
+  put(PrefillTensor::LinearActivation, linear.activation);
   return result;
 }
 
@@ -436,7 +437,7 @@ uint64_t decodeArenaBytes(const RuntimeGeometry &geometry,
   uint64_t bytes = decodeArenaBaseBytes(geometry, operators);
   for (const uint64_t scratch : {DecodeArena::gateScratchBytes(geometry, operators), linear.input, linear.sums,
                                  linear.partials, linear.counters, linear.rotated, linear.loraDown,
-                                 linear.loraRows})
+                                 linear.loraRows, linear.activation})
     bytes = checkedAdd(bytes, alignUp(scratch), "decode scratch");
   return bytes;
 }

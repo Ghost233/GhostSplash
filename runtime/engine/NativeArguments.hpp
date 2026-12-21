@@ -56,8 +56,6 @@ struct NativeArguments final {
   std::filesystem::path cacheRoot;
   kv::Format kvFormat = kv::Format::Int8;
   ops::GdnStateFormat stateFormat = ops::GdnStateFormat::Float32;
-  // --experimental-quantized-ffn on skips the Qwen3.5-4B FP16 FFN cache.
-  model::FfnLoadOptions ffnLoading;
   // --cached-states exact: cached states keep stateFormat, not codes.
   bool exactCachedStates = false;
   double decodeShare = SchedulerConfig{}.decodeShare;
@@ -86,7 +84,6 @@ struct NativeArguments final {
   // AneFfnSetting::recalibrate).
   bool recalibrateAne = false;
   AneFfnSetting aneFfn{};
-  model::OptionalFeatures optionalFeatures{};
   // --ple-memory BYTES|auto|off and --expert-memory BYTES|auto|off: a
   // target's per-layer embedding (PLE) table through a row cache of BYTES and
   // a MoE target's routed experts through a store of BYTES, which
@@ -110,7 +107,7 @@ struct NativeArguments final {
   // --max-concurrent-requests REQUESTS: the lanes the runtime runs, 1 to
   // ExecutionLimits::maximumBatchWidth (RuntimeResourcesConfig::lanes).
   uint32_t lanes = model::ExecutionLimits::defaultLanes;
-  // --activations selects automatic precision, BF16, or four-bit queries.
+  // --activations selects automatic precision, BF16, or INT8.
   ops::ActivationPrecision activations = ops::ActivationPrecision::Auto;
   // --activations auto|bf16: whether activations may round to int8 where
   // an int8-activation path takes them; none where it is not given

@@ -16,7 +16,7 @@
 // usage: attention-sweep METALLIB [--histories 0,2048,...] [--rows 2048,...]
 //                        [--shapes 4b,27b,35b,122b,fn,q4,flint-window,flint-full,inkling-window,inkling-full]
 //                        [--lanes 1,4] [--verify-rows 8,16] [--lane-rows 16,6,5,5] [--repeat N] [--phases both|verify|prefill]
-//                        [--compare-metallib PATH] [--kv-format int8|bf16|nvfp4|q4_0|q4_0_unrotated] [--prefill-rows N] [--prefill-tile-rows 2|8|16]
+//                        [--compare-metallib PATH] [--kv-format int8|bf16|nvfp4] [--prefill-rows N] [--prefill-tile-rows 2|8|16]
 //                        [--extent-pages N] [--qsa shared|independent|overlapping|pages|indexer]
 //                        [--located]
 //
@@ -801,7 +801,7 @@ int main(int argc, const char *argv[]) {
       std::cerr << "usage: attention-sweep METALLIB [--histories LIST] [--rows LIST] "
                    "[--shapes 4b,27b,35b,122b,fn,q4,flint-window,flint-full,inkling-window,inkling-full] "
                    "[--lanes LIST] [--verify-rows LIST] [--lane-rows LIST] [--repeat N] [--phases both|verify|prefill] "
-                   "[--compare-metallib PATH] [--kv-format int8|bf16|nvfp4|q4_0|q4_0_unrotated] [--prefill-rows N] [--prefill-tile-rows 2|8|16] "
+                   "[--compare-metallib PATH] [--kv-format int8|bf16|nvfp4] [--prefill-rows N] [--prefill-tile-rows 2|8|16] "
                    "[--extent-pages N] [--qsa shared|independent|overlapping|pages|indexer] "
                    "[--located]\n";
       return 64;
@@ -848,13 +848,10 @@ int main(int argc, const char *argv[]) {
       else if (option == "--extent-pages")
         extentPages = parseCount(value, 1, SPLASH_KV_PAGE_INDEX_MASK, option);
       else if (option == "--kv-format") {
-        if (value != "int8" && value != "bf16" && value != "nvfp4" && value != "q4_0" &&
-            value != "q4_0_unrotated")
-          throw std::invalid_argument("--kv-format takes int8, bf16, nvfp4, q4_0 or q4_0_unrotated");
+        if (value != "int8" && value != "bf16" && value != "nvfp4")
+          throw std::invalid_argument("--kv-format takes int8, bf16 or nvfp4");
         format = value == "int8" ? kv::Format::Int8
-            : value == "nvfp4" ? kv::Format::Nvfp4
-            : value == "q4_0" ? kv::Format::Q4_0Hadamard
-            : value == "q4_0_unrotated" ? kv::Format::Q4_0Unrotated : kv::Format::BFloat16;
+            : value == "nvfp4" ? kv::Format::Nvfp4 : kv::Format::BFloat16;
       }
       else if (option == "--compare-metallib") comparisonLibrary = value;
       else if (option == "--qsa") {

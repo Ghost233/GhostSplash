@@ -18,28 +18,19 @@ inline auto splash_q4h_page_operand(device uchar *data) {
       data, dextents<int, 2>{D, N}, array<int, 2>{1, D});
 }
 
-inline bfloat2 splash_q4_0_pair(device const SplashQ4Block *block, uint lane) {
-  return bfloat2(bfloat(splash_q4_0_decode(block->qs[lane], lane, float(block->d))),
-                 bfloat(splash_q4_0_decode(block->qs[lane], lane + 16, float(block->d))));
-}
-
 template <class Cache, uint HeadDim = SPLASH_KV_HEAD_DIMENSION>
-inline auto splash_kv_key_operand(device Cache *data, threadgroup bfloat *stage) {
+inline auto splash_kv_key_operand(device Cache *data) {
   constexpr uint D = HeadDim, N = SPLASH_TARGET_KV_BLOCK_TOKENS;
-  if constexpr (is_same<Cache, SplashQ4Block>::value)
-    return tensor(stage, dextents<int,2>{D,N}, array<int,2>{1,D});
-  else if constexpr (is_same<Cache, uchar>::value)
+  if constexpr (is_same<Cache, uchar>::value)
     return splash_q4h_page_operand<HeadDim>(data);
   else
     return tensor<device Cache, dextents<int,2>, tensor_inline>(data, dextents<int,2>{D,N}, array<int,2>{1,D});
 }
 
 template <class Cache, uint HeadDim = SPLASH_KV_HEAD_DIMENSION>
-inline auto splash_kv_value_operand(device Cache *data, threadgroup bfloat *stage) {
+inline auto splash_kv_value_operand(device Cache *data) {
   constexpr uint D = HeadDim, N = SPLASH_TARGET_KV_BLOCK_TOKENS;
-  if constexpr (is_same<Cache, SplashQ4Block>::value)
-    return tensor(stage, dextents<int,2>{D,N}, array<int,2>{1,D});
-  else if constexpr (is_same<Cache, uchar>::value)
+  if constexpr (is_same<Cache, uchar>::value)
     return splash_q4h_page_operand<HeadDim>(data);
   else
     return tensor<device Cache, dextents<int,2>, tensor_inline>(data, dextents<int,2>{N,D}, array<int,2>{1,N});
@@ -49,10 +40,7 @@ template <class Cache, bool ValuesTokenMajor = false, uint HeadDim = SPLASH_KV_H
 inline float splash_kv_read(SplashKvPageTensors<Cache> slab, uint token, uint dimension, bool valueTensor) {
   const auto data = valueTensor ? slab.values : slab.keys;
   const uint element = token * HeadDim + dimension;
-  if constexpr (is_same<Cache, SplashQ4Block>::value) {
-    const auto block = data + element / 32;
-    return float(bfloat(splash_q4_0_decode(block->qs[dimension % 16], dimension, float(block->d))));
-  } else if constexpr (is_same<Cache, uchar>::value) {
+  if constexpr (is_same<Cache, uchar>::value) {
     return splash_q4h_decode(data[element / 2], dimension,
                             (valueTensor ? slab.value_scales : slab.key_scales)[token]);
   } else {
@@ -70,17 +58,7 @@ inline void splash_kv_store_row(SplashKvPageTensors<Cache> slab, bfloat source,
                                uint token, uint dimension, uint lane, uint group) {
   const auto data = valueTensor ? slab.values : slab.keys;
   const uint element = token * HeadDim + dimension;
-  if constexpr (is_same<Cache, SplashQ4Block>::value) {
-    const float value = float(source), maximum = simd_max(abs(value));
-    const uint first = simd_min(abs(value) == maximum ? lane : 32u);
-    const float signedMaximum = maximum == 0.0f ? 0.0f : simd_shuffle(value, first);
-    const float scale = splash_q4_0_scale(signedMaximum);
-    const int code = splash_q4_0_quantize(value, splash_q4_0_inverse(scale));
-    const int other = simd_shuffle(code, (lane + 16) % 32);
-    const auto block = data + element / 32;
-    if (lane == 0) block->d = maximum == 0.0f ? as_type<half>(ushort(0x8000)) : half(scale);
-    if (lane < 16) block->qs[lane] = splash_kv_pack_nibbles(code, other);
-  } else if constexpr (is_same<Cache, bfloat>::value) {
+  if constexpr (is_same<Cache, bfloat>::value) {
     data[valueTensor && !ValuesTokenMajor ? dimension * SPLASH_TARGET_KV_BLOCK_TOKENS + token : element] = source;
   } else {
     const float value = float(source), local = simd_max(abs(value));

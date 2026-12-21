@@ -213,8 +213,6 @@ def validate_status(status: dict, kv_format: str | None = None) -> None:
         "bf16": ("none", "none"),
         "nvfp4": ("e2m1_block16", "float8_e4m3"),
         "q4h": ("symmetric_int4_hadamard", "float32"),
-        "q4_0": ("ggml_q4_0", "float16_group32"),
-        "q4_0_unrotated": ("ggml_q4_0", "float16_group32"),
     }
     require(actual in formats, "unknown KV format")
     if kv_format is not None:
@@ -222,9 +220,6 @@ def validate_status(status: dict, kv_format: str | None = None) -> None:
     quantization, scale_type = formats[actual]
     require(kv.get("quantization") == quantization, "wrong KV quantization")
     require(kv.get("scale_type") == scale_type, "wrong KV scale type")
-    if actual in ("q4_0", "q4_0_unrotated"):
-        expected_rotation = "hadamard_qk256_v64_v1" if actual == "q4_0" else "none"
-        require(kv.get("rotation") == expected_rotation, "wrong Q4_0 rotation identity")
 
 
 def chat_body(model: str, prompt: str, **extra) -> dict:
@@ -1840,7 +1835,7 @@ def add_server_arguments(parser):
     parser.add_argument("--max-image-pixels", type=int)
     parser.add_argument(
         "--kv-format",
-        choices=("int8", "bf16", "nvfp4", "q4h", "q4_0", "q4_0_unrotated"),
+        choices=("int8", "bf16", "nvfp4", "q4h"),
         default="int8",
     )
     parser.add_argument(

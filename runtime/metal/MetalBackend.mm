@@ -984,7 +984,6 @@ struct CommandTicket::State {
     std::shared_ptr<BackendAsyncState> backend;
     std::vector<std::shared_ptr<MetalAllocation>> retainedAllocations;
     CommandCompletion completion;
-    std::function<void(double)> resolveTimestampProfile;
     mutable std::mutex mutex;
     std::condition_variable condition;
     uint64_t sequence = 0;
@@ -1395,10 +1394,6 @@ struct MetalBackend::Impl {
     EncoderStamps encoderStamps;
 
     std::function<void()> operationGuard;
-    std::function<void(const Command &)> submissionObserver;
-    std::function<void(const CommandTimestampProfile &)> timestampObserver;
-    __strong id<MTLCounterSet> timestampSet = nil;
-    bool timestampEncoderBoundary = false;
 
 #ifdef SPLASH_BACKEND_INSTRUMENTATION
     bool dispatchProfiling = false;
@@ -2238,11 +2233,6 @@ struct MetalBackend::Impl {
                 // The whole-parts test seam lets the builder run before any
                 // first-part buffer is committed, including explicit slices.
                 std::vector<id<MTLCommandBuffer>> deferred;
-                struct TimestampSamples {
-                    __strong id<MTLCounterSampleBuffer> buffer = nil;
-                    std::vector<DispatchTimestamp> metadata;
-                };
-                std::vector<TimestampSamples> timestampParts;
                 // Encodes a part's dispatches, which index `tables`, and the
                 // event steps between them into `command` and the buffers the
                 // steps add, of which it leaves the last, its encoding ended.
@@ -2251,27 +2241,6 @@ struct MetalBackend::Impl {
                                         std::span<const EventStep> events, size_t partFirst,
                                         bool deferSplits = false, bool splitAfterPart = false) {
                     id<MTLComputeCommandEncoder> encoder = nil;
-                    id<MTLCounterSampleBuffer> samples = nil;
-                    if (timestampObserver && !dispatches.empty()) {
-                        MTLCounterSampleBufferDescriptor *descriptor = [MTLCounterSampleBufferDescriptor new];
-                        descriptor.counterSet = timestampSet;
-                        descriptor.storageMode = MTLStorageModeShared;
-                        descriptor.sampleCount = dispatches.size() * 2;
-                        descriptor.label = @"diagnostic FFN timestamp samples";
-                        NSError *error = nil;
-                        samples = [device newCounterSampleBufferWithDescriptor:descriptor error:&error];
-                        if (!samples) failEncoding("timestamp buffer allocation failed: " + errorDescription(error));
-                        auto &part = timestampParts.emplace_back();
-                        part.buffer = samples;
-                        part.metadata.reserve(dispatches.size());
-                        for (size_t i = 0; i < dispatches.size(); ++i) {
-                            const auto &source = *dispatches[i].source;
-                            const bool waited = std::ranges::any_of(events, [i](const auto &step) {
-                                return step.before == i && step.kind == EventStep::Kind::Wait;
-                            });
-                            part.metadata.push_back({source.pipelineName, source.attribution, source.logicalRows, 0, 0, waited});
-                        }
-                    }
                     // Encodes the event steps that follow the first `encoded`
                     // dispatches, after the join of a host step whose beside
                     // dispatches end there.
@@ -2339,15 +2308,7 @@ struct MetalBackend::Impl {
                             bufferFirst, partFirst + index, dispatch.pipelineName.c_str(), dispatch.threadgroups.x,
                             dispatch.threadgroups.y, dispatch.threadgroups.z];
                         if (!encoder) {
-                            if (samples && timestampEncoderBoundary) {
-                                MTLComputePassDescriptor *pass = [MTLComputePassDescriptor computePassDescriptor];
-                                pass.sampleBufferAttachments[0].sampleBuffer = samples;
-                                pass.sampleBufferAttachments[0].startOfEncoderSampleIndex = index * 2;
-                                pass.sampleBufferAttachments[0].endOfEncoderSampleIndex = index * 2 + 1;
-                                encoder = [command computeCommandEncoderWithDescriptor:pass];
-                            } else {
-                                encoder = [command computeCommandEncoder];
-                            }
+                            encoder = [command computeCommandEncoder];
                             if (!encoder) {
                                 failEncoding("unable to create Metal compute encoder");
                             }
@@ -2382,8 +2343,6 @@ struct MetalBackend::Impl {
                                        length:table.addresses.size() * sizeof(uint64_t)
                                       atIndex:dispatch.addresses.index];
                         }
-                        if (samples && !timestampEncoderBoundary)
-                            [encoder sampleCountersInBuffer:samples atSampleIndex:index * 2 withBarrier:YES];
                         const IndirectGrid &grid = dispatch.indirectThreadgroups;
                         if (grid.buffer) {
                             const MetalBuffer::Impl &arguments = *grid.buffer.impl_;
@@ -2396,12 +2355,6 @@ struct MetalBackend::Impl {
                         } else {
                             [encoder dispatchThreadgroups:item.groups
                                      threadsPerThreadgroup:item.threads];
-                        }
-                        if (samples && !timestampEncoderBoundary)
-                            [encoder sampleCountersInBuffer:samples atSampleIndex:index * 2 + 1 withBarrier:YES];
-                        if (samples && timestampEncoderBoundary) {
-                            [encoder endEncoding];
-                            encoder = nil;
                         }
                         const size_t after = index + 1;
                         const bool explicitBoundary = dispatch.commandBufferBoundaryAfter &&
@@ -2458,41 +2411,6 @@ struct MetalBackend::Impl {
                         encode(prepared->dispatches, prepared->tables, second.events, dispatchCount);
                         dispatchCount += second.dispatches.size();
                     }
-                }
-                if (!timestampParts.empty()) {
-                    ticketState->resolveTimestampProfile =
-                        [parts = std::move(timestampParts), observer = timestampObserver,
-                         encoderBoundary = timestampEncoderBoundary](double seconds) mutable {
-                            @autoreleasepool {
-                                CommandTimestampProfile profile;
-                                profile.gpuSpanSeconds = seconds;
-                                profile.encoderBoundarySamples = encoderBoundary;
-                                profile.valid = true;
-                                for (auto &part : parts) {
-                                    NSData *data = [part.buffer resolveCounterRange:NSMakeRange(0, part.metadata.size() * 2)];
-                                    if (!data || data.length < part.metadata.size() * 2 * sizeof(MTLCounterResultTimestamp)) {
-                                        profile.valid = false;
-                                        profile.error = "timestamp resolution failed";
-                                        profile.dispatches.clear();
-                                        observer(profile);
-                                        return;
-                                    }
-                                    const auto *values = static_cast<const MTLCounterResultTimestamp *>(data.bytes);
-                                    for (size_t i = 0; i < part.metadata.size(); ++i) {
-                                        auto &sample = part.metadata[i];
-                                        sample.beginTicks = values[2 * i].timestamp;
-                                        sample.endTicks = values[2 * i + 1].timestamp;
-                                        if (sample.beginTicks == MTLCounterErrorValue || sample.endTicks == MTLCounterErrorValue ||
-                                            sample.endTicks < sample.beginTicks ||
-                                            (!profile.dispatches.empty() && sample.beginTicks < profile.dispatches.back().endTicks))
-                                            profile.valid = false;
-                                        profile.dispatches.push_back(std::move(sample));
-                                    }
-                                }
-                                if (!profile.valid) profile.error = "unavailable or nonmonotonic GPU timestamp samples";
-                                observer(profile);
-                            }
-                        };
                 }
                 ticketState->leadingCommands = leading;
                 if (continued) {
@@ -2829,9 +2747,6 @@ CommandTiming CommandTicket::wait() {
         error = state_->error;
         outOfMemory = state_->outOfMemory;
     }
-    std::function<void(double)> resolve;
-    { std::lock_guard lock(state_->mutex); resolve = std::move(state_->resolveTimestampProfile); }
-    if (error.empty() && resolve) resolve(timing.gpuSeconds);
     state_->release();
     if (!error.empty()) throw MetalBackendError(error, outOfMemory);
     return timing;
@@ -3150,30 +3065,8 @@ CommandTicket MetalBackend::submitCommandAsync(const Command &command,
         return impl_->submitProfiled(command.dispatches, command.events, std::move(completion));
 #endif
     Impl::PreparedCommand prepared = impl_->prepare(command.dispatches, command.events);
-    CommandTicket ticket = impl_->commit(prepared.dispatches, prepared.tables, command.events,
-                         std::move(prepared.retainedAllocations),
-                         std::move(completion));
-    if (impl_->submissionObserver) impl_->submissionObserver(command);
-    return ticket;
-}
-
-std::string MetalBackend::setTimestampObserver(std::function<void(const CommandTimestampProfile &)> observer) {
-    if (commandInFlight()) return "a command is in flight";
-    impl_->timestampObserver = {};
-    impl_->timestampSet = nil;
-    if (!observer) return {};
-    impl_->timestampEncoderBoundary = ![impl_->device supportsCounterSampling:MTLCounterSamplingPointAtDispatchBoundary];
-    if (impl_->timestampEncoderBoundary && ![impl_->device supportsCounterSampling:MTLCounterSamplingPointAtStageBoundary])
-        return "GPU timestamp sampling at dispatch or encoder boundaries unavailable";
-    for (id<MTLCounterSet> counter in impl_->device.counterSets)
-        if ([counter.name isEqualToString:MTLCommonCounterSetTimestamp]) { impl_->timestampSet = counter; break; }
-    if (!impl_->timestampSet) return "GPU timestamp counter set unavailable";
-    impl_->timestampObserver = std::move(observer);
-    return {};
-}
-
-void MetalBackend::setSubmissionObserver(std::function<void(const Command &)> observer) {
-    impl_->submissionObserver = std::move(observer);
+    return impl_->commit(prepared.dispatches, prepared.tables, command.events,
+                         std::move(prepared.retainedAllocations), std::move(completion));
 }
 
 CommandTicket MetalBackend::submitCommandPartsAsync(const Command &first, const std::function<Command()> &rest,
@@ -3198,21 +3091,8 @@ CommandTicket MetalBackend::submitCommandPartsAsync(const Command &first, const 
     const bool ahead = impl_->firstPartAhead();
     checkEvents({}, first.dispatches, ahead ? 1 : 0, ahead);
     Impl::PreparedCommand prepared = impl_->prepare(first.dispatches);
-    if (!impl_->submissionObserver)
-        return impl_->commit(prepared.dispatches, prepared.tables, {}, std::move(prepared.retainedAllocations),
-                             std::move(completion), rest, tail, continuesTail);
-
-    // Report one command in dispatch order, with the second part's event
-    // positions rebased. The builder's spans remain valid until this returns.
-    Command second;
-    CommandTicket ticket = impl_->commit(prepared.dispatches, prepared.tables, {},
-        std::move(prepared.retainedAllocations), std::move(completion), [&] { return second = rest(); }, tail, continuesTail);
-    std::vector<ComputeDispatch> dispatches(first.dispatches.begin(), first.dispatches.end());
-    dispatches.insert(dispatches.end(), second.dispatches.begin(), second.dispatches.end());
-    std::vector<EventStep> events(second.events.begin(), second.events.end());
-    for (EventStep &step : events) step.before += first.dispatches.size();
-    if (impl_->submissionObserver) impl_->submissionObserver(Command{dispatches, events});
-    return ticket;
+    return impl_->commit(prepared.dispatches, prepared.tables, {}, std::move(prepared.retainedAllocations),
+                         std::move(completion), rest, tail, continuesTail);
 }
 
 uint64_t MetalBackend::tailFollows() const noexcept { return impl_->tail ? impl_->tail->after : 0; }

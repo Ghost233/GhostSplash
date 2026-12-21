@@ -327,7 +327,6 @@ inline void gguf_leading_planes(thread device uchar *&w0, thread device uchar *&
                             output[o] = gguf_epilogue<Ep, Out>(v, aux, o);                                         \
                           });                                                                                      \
   }
-
 #define GGUF_PREFILL_FORMAT(F, f)                                                                                  \
   GGUF_PREFILL(F, f, a, EpNone, bfloat) GGUF_PREFILL(F, f, a_f32, EpNone, float)                                   \
   GGUF_PREFILL(F, f, r, EpResidual, bfloat) GGUF_PREFILL(F, f, g, EpUpWithGate, bfloat)
@@ -775,15 +774,3 @@ GGUF_DECODE_INT8_FORMAT(FmtPQ20, pq20)
 #undef GGUF_SEGMENT_INDEX
 #undef GGUF_SEGMENTS
 #undef GGUF_SEGMENT
-
-#if SPLASH_TARGET_VERIFY_ROWS != 8
-// Independent padding rows never become logical proposals or outputs.
-kernel void decode_linear_block_padding(
-    device bfloat *input [[buffer(0)]],
-    constant GgufBlockPaddingParams &params [[buffer(1)]],
-    uint index [[thread_position_in_grid]]) {
-  const uint count = (params.storage_rows - params.live_rows) * params.width;
-  if (index < count)
-    input[ulong(params.live_rows) * params.width + index] = bfloat(0.0f);
-}
-#endif

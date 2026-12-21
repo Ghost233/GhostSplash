@@ -148,9 +148,7 @@ uint64_t residentAllowanceBytes(const RuntimeResourcesConfig &config) {
 // bytes an expert.
 void requireArenasPlannedFromTheFiles(metal::MetalBackend &backend, const RuntimeResourcesConfig &config,
                                       std::span<const model::LoadedModel *const> loaded, uint64_t table) {
-  const ops::ExecutionPlans operators(backend.capabilities(),
-                                       config.int8Activations.value_or(config.model.activations()),
-                                       config.activations == ops::ActivationPrecision::Query4);
+  const ops::ExecutionPlans operators(backend.capabilities(), config.int8Activations.value_or(config.model.activations()));
   const metal::MetalMemoryStats before = backend.refreshMemoryStats();
   backend.restartPeaks();
   const model::QwenTargetGeometry planned =
@@ -216,9 +214,7 @@ void testStreamableWeightsAreWhatLoads(const RuntimeResourcesConfig &config) {
           "the smallest store did not hold a layer's experts within its bytes");
   const std::array<const model::LoadedModel *, 2> loads{&whole, &streamed};
   requireArenasPlannedFromTheFiles(backend, config, loads, 0);
-  const ops::ExecutionPlans operators(backend.capabilities(),
-                                       config.int8Activations.value_or(config.model.activations()),
-                                       config.activations == ops::ActivationPrecision::Query4);
+  const ops::ExecutionPlans operators(backend.capabilities(), config.int8Activations.value_or(config.model.activations()));
   const auto arenas = [&](model::StreamedParts parts) {
     const model::ModelMemoryPlan plan =
         model::plannedRuntimeMemory(whole, operators, config.kvFormat, config.stateFormat, parts);
@@ -513,9 +509,7 @@ void requireStarts(const RuntimeResourcesConfig &config, const std::string &mess
 // state and the KV runway.
 uint64_t minimumBytes(const RuntimeResourcesConfig &config) {
   metal::MetalBackend backend(config.metallibPath.string());
-  const ops::ExecutionPlans operators(backend.capabilities(),
-                                       config.int8Activations.value_or(config.model.activations()),
-                                       config.activations == ops::ActivationPrecision::Query4);
+  const ops::ExecutionPlans operators(backend.capabilities(), config.int8Activations.value_or(config.model.activations()));
   const model::ModelMemoryPlan arenas = model::plannedRuntimeMemory(
       config.model, model::plannedTargetGeometry(backend, config.modelRoot, config.model, 0, nullptr, config.weights),
       operators, config.kvFormat, config.stateFormat, {}, config.lanes);
@@ -546,12 +540,14 @@ void testPersistentCacheNamespace() {
       persistentCacheNamespace(identity('a', "build", kv::Format::Int8), model.stateLayout);
   require(name.size() == 32 && name.find_first_not_of("0123456789abcdef") == std::string::npos,
           "a cache namespace is not 32 lowercase hex digits");
-  const auto q4h = identity('a', "build", kv::Format::Int4Hadamard);
-  require(persistentCacheNamespace(q4h, model.stateLayout, ops::ActivationPrecision::Bf16) ==
-              persistentCacheNamespace(q4h, model.stateLayout) &&
-              persistentCacheNamespace(q4h, model.stateLayout, ops::ActivationPrecision::Query4) !=
-                  persistentCacheNamespace(q4h, model.stateLayout),
-          "four-bit queries must use a separate persistent cache namespace");
+  auto precision = identity('a', "build", kv::Format::Int4Hadamard);
+  std::set<std::string> namespaces;
+  for (const auto mode : {ops::ActivationPrecision::Auto, ops::ActivationPrecision::Bf16,
+                          ops::ActivationPrecision::Int8}) {
+    precision.activations = mode;
+    require(namespaces.insert(persistentCacheNamespace(precision, model.stateLayout)).second,
+            "projection activation modes shared a persistent cache namespace");
+  }
   require(persistentCacheNamespace(identity('a', "another build", kv::Format::Int8),
                                    model.stateLayout) == name,
           "the build changed the cache namespace");
@@ -573,9 +569,9 @@ void testPersistentCacheNamespace() {
   // own, and auto's is the one pinned below.
   for (const kv::Format format : {kv::Format::Int8, kv::Format::BFloat16}) {
     RuntimeCacheIdentity automatic = identity('a', "build", format), bf16 = automatic;
-    bf16.activations = ops::Int8Activations::Off;
+    bf16.activations = ops::ActivationPrecision::Bf16;
     RuntimeCacheIdentity otherBuild = identity('a', "another build", format);
-    otherBuild.activations = ops::Int8Activations::Off;
+    otherBuild.activations = ops::ActivationPrecision::Bf16;
     require(persistentCacheNamespace(bf16, model.stateLayout) != persistentCacheNamespace(automatic, model.stateLayout) &&
                 persistentCacheNamespace(bf16, model.stateLayout) == persistentCacheNamespace(otherBuild, model.stateLayout),
             "bf16 activations shared auto's cache namespace, or the build changed theirs");
@@ -1679,7 +1675,7 @@ void testActivationsKeepCachesApart(const char *metallibPath) {
     std::unique_ptr<RuntimeResources> resources;
     static_cast<void>(test::capturedStderr([&] { resources = RuntimeResources::create(config, 0); }));
     RuntimeCacheIdentity automatic = resources->cacheIdentity();
-    automatic.activations = ops::Int8Activations::On;
+    automatic.activations = ops::ActivationPrecision::Auto;
     std::set<std::string> names;
     for (const auto &entry : std::filesystem::directory_iterator(config.cacheRoot))
       names.insert(entry.path().filename().string());

@@ -453,11 +453,17 @@ void testCleanRuntimeStatus(const char *goldenPath) {
   // cached page and state was computed at (--cached-states, --activations).
   StatusInputs exact = status;
   exact.identity.cachedStates = "exact";
-  exact.identity.activations = ops::Int8Activations::Off;
+  exact.identity.activations = ops::ActivationPrecision::Bf16;
   const std::string exactStatus = exact.json();
   require(json.find("\"cached_states\":\"int8\",\"activations\":\"auto\"") != std::string::npos &&
               exactStatus.find("\"cached_states\":\"exact\",\"activations\":\"bf16\"") != std::string::npos,
-          "the cache identity did not report the cached states' storage and the activations a start ran at");
+           "the cache identity did not report the cached states' storage and the activations a start ran at");
+  {
+    StatusInputs quantized = status;
+    quantized.identity.activations = ops::ActivationPrecision::Int8;
+    const std::string field = "\"activations\":\"int8\"";
+    require(quantized.json().find(field) != std::string::npos, "status did not report projection activation precision");
+  }
 
   StatusInputs unmeasuredInputs = status;
   unmeasuredInputs.sample.telemetry = {};
@@ -1022,32 +1028,15 @@ void testStartupFeaturesStatus() {
   features.draftBlockSize = 8;
   features.draftTokens = 7;
   features.ffnCacheBytes = 1234;
-  features.optional.configured.promptLookup = true;
-  features.optional.configured.compactDraftHead = true;
-  features.optional.compactValidated = true;
-  features.optional.compactCapacity = 98304;
-  features.optional.compactValidationComparisons = 786432;
-  features.optional.compactValidationMaximumError = 0;
-  features.optional.compactCoverageFallbacks = 2;
-  features.optional.compactRequestFallbacks = 1;
-  features.optional.compactReason = "history coverage insufficient";
   const auto json = statusOf(plan(), {.features = features});
   require(json.find("\"drafter\":\"dflash2\"") != std::string::npos &&
           json.find("\"draft_layers\":5") != std::string::npos &&
-          json.find("\"compact_validated\":true") != std::string::npos &&
-          json.find("\"compact_validation_comparisons\":786432") != std::string::npos &&
-          json.find("\"compact_coverage_fallbacks\":2") != std::string::npos &&
-          json.find("\"compact_request_fallbacks\":1") != std::string::npos &&
-          json.find("\"fast_topk\":false") != std::string::npos &&
-          json.find("\"experimental_quantized_ffn\":false") != std::string::npos &&
-          json.find("history coverage insufficient") != std::string::npos,
-          "startup feature status lost actual drafter or compact validation/fallback state");
-  features.experimentalQuantizedFfn = true;
-  features.ffnCacheBytes = 0;
-  const auto quantized = statusOf(plan(), {.features = features});
-  require(quantized.find("\"experimental_quantized_ffn\":true") != std::string::npos &&
-          quantized.find("\"ffn_cache_bytes\":0") != std::string::npos,
-          "status lost the loaded quantized FFN state or cache allocation");
+          json.find("\"ffn_cache_bytes\":1234") != std::string::npos &&
+          json.find("\"optional\"") == std::string::npos &&
+          json.find("\"prompt_lookup\"") == std::string::npos &&
+          json.find("\"fast_topk\"") == std::string::npos &&
+          json.find("\"compact_draft_head\"") == std::string::npos,
+          "startup feature status lost drafter or FFN cache bytes, or leaked removed feature flags");
 }
 
 void testAneFfnStatus() {

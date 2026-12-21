@@ -1363,6 +1363,14 @@ QWEN4_PLE_TENSORS = {
     "ple_conv1d.weight": NORM_TYPES,
 }
 
+# These row pairs can also arrive in one tensor, as in GgufImage.cpp.
+FUSED_PROJECTIONS = (
+    ("attn_qkv_gate.weight", "attn_qkv.weight", "attn_gate.weight"),
+    ("ssm_beta_alpha.weight", "ssm_beta.weight", "ssm_alpha.weight"),
+    ("hc_attn_down_inject.weight", "hc_attn_down.weight", "hc_attn_inject.weight"),
+    ("hc_ffn_down_inject.weight", "hc_ffn_down.weight", "hc_ffn_inject.weight"),
+)
+
 # Flint (flint): every layer attention, its norm before the FFN named
 # ffn_norm, each attention head's learned sink logit an F32 value, and a
 # shared expert without a gate in its MoE layers.
@@ -1506,8 +1514,17 @@ def loaded_tensors(metadata):
         parts = architecture.layer_tensors | mixer | ffn
         if layer == architecture.ple_layer:
             parts |= QWEN4_PLE_TENSORS
-        for name, types in parts.items():
-            tensors[f"blk.{layer}.{name}"] = types
+        prefix = f"blk.{layer}."
+        for joined, first, second in FUSED_PROJECTIONS:
+            if (
+                first in parts
+                and second in parts
+                and prefix + joined in metadata.tensors
+                and prefix + first not in metadata.tensors
+                and prefix + second not in metadata.tensors
+            ):
+                parts[joined] = parts.pop(first) & parts.pop(second)
+        tensors.update({prefix + name: types for name, types in parts.items()})
     return tensors
 
 

@@ -36,7 +36,7 @@ from pathlib import Path
 
 MANIFEST = Path(__file__).with_name("qwen4b_matrix_manifest.json")
 PROTOCOL = "qwen4b-matrix-v1"
-KV_FORMATS = ("int8", "bf16", "q4_0", "q4_0_unrotated", "q4h")
+KV_FORMATS = ("int8", "bf16", "q4h")
 DRAFTER_STATES = ("off", 2, 4, 8, 16)
 
 
@@ -142,7 +142,7 @@ def groups(config, profile="full"):
         "reference_group_id": reference_id,
     }
     variations = {
-        "kv_format": ["bf16", "q4_0", "q4_0_unrotated", "q4h"],
+        "kv_format": ["bf16", "q4h"],
         "output_tokens": [2048],
         "ane_requested": [True],
         "drafter_block_size": ["off", 2, 4, 16],

@@ -153,19 +153,15 @@ void printUsage(std::string_view executable) {
       "usage: " + command +
       " serve-native MODEL_DIRECTORY"
       " MAX_CONTEXT|auto MAX_MEMORY_BYTES|auto [MAX_CACHE_DISK_BYTES]"
-      " [--kv-format int8|bf16|nvfp4|q4h|q4_0|q4_0_unrotated] [--state-format fp32|bf16]"
+      " [--kv-format int8|bf16|nvfp4|q4h] [--state-format fp32|bf16]"
       " [--cached-states int8|exact] [--decode-share SHARE] [--decode-gap MS] [--gpu-share PERCENT]"
       " [--max-image-patches PATCHES] [--max-video-bytes BYTES] [--persistent-cache on|off] [--cache-dir DIRECTORY]"
       " [--max-cache-disk-writes BYTES] [--cache-history-spacing TOKENS]"
-      " [--experimental-quantized-ffn on|off]"
       " [--idle-release SECONDS|off] [--idle-sleep prevent|allow] [--ane on|off]"
       " [--ane-ffn-share auto|SHARE] [--ane-ffn-minimum-rows ROWS]"
       " [--ane-power-recovery on|off] [--ane-power-reference off|auto|WATTS]"
       " [--ane-recovery-idle-watts WATTS] [--ane-recovery-max-power-percent PERCENT]"
-      " [--prompt-lookup on|off] [--prompt-lookup-min-match 2|3|4]"
-      " [--compact-draft-head on|off] [--compact-draft-ranking FILE]"
-      " [--compact-draft-capacity ROWS] [--fast-topk on|off]"
-      " [--activations auto|bf16|q4h] [--weights original|auto] [--relaunch-context TOKENS]"
+      " [--activations auto|bf16|int8] [--weights original|auto] [--relaunch-context TOKENS]"
       " [--ple-memory BYTES|auto|off] [--ple-file-cache on|off|auto]"
       " [--expert-memory BYTES|auto|off] [--sparse-kv-memory BYTES|auto]"
       " [--kv-spill always] [--verify-rows auto|all]"
@@ -234,7 +230,6 @@ bootstrapConfig(const engine::NativeArguments &arguments) {
   config.resources.modelRoot = arguments.modelRoot;
   config.resources.model = arguments.model;
   config.resources.buildId = SPLASH_BUILD_ID;
-  config.resources.optionalFeatures = arguments.optionalFeatures;
   config.resources.maximumMemoryBytes = arguments.maxMemoryBytes;
   config.resources.cacheDisk = arguments.maxCacheDisk;
   config.resources.cacheDiskWritesPerDay = arguments.maxCacheDiskWritesBytes;
@@ -246,7 +241,6 @@ bootstrapConfig(const engine::NativeArguments &arguments) {
     config.resources.cacheRoot = caches / "prefix-cache";
   config.resources.kvFormat = arguments.kvFormat;
   config.resources.stateFormat = arguments.stateFormat;
-  config.resources.ffnLoading = arguments.ffnLoading;
   config.resources.exactCachedStates = arguments.exactCachedStates;
   config.resources.maximumImagePatches = arguments.maxImagePatches;
   config.resources.maximumVideoBytes = arguments.maxVideoBytes;

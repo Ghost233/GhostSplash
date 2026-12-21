@@ -435,12 +435,6 @@ def parse_power_percent(value):
     return percent
 
 
-def parse_compact_capacity(value):
-    rows = parse_queue_size(value)
-    if rows < 512 or rows > 98304 or rows % 256:
-        raise argparse.ArgumentTypeError("must be a multiple of 256 in 512..98304")
-    return rows
-
 # The G --decode-gap takes unless set, in milliseconds: the engine's own
 # (kDefaultDecodeGapMilliseconds), which dev/tests/server/test_serve_options.py
 # holds it to, as the app's tests hold the app's to it.
@@ -740,16 +734,6 @@ SERVE_OPTIONS = (
         engine=EngineArgument(1, text=_auto_text, required=True),
     ),
     ServeOption(
-        "--experimental-quantized-ffn",
-        "memory",
-        dict(
-            choices=("on", "off"),
-            default="off",
-            help="experimental Qwen3.5-4B generation only: retain quantized FFN "
-            "weights without a resident full FP16 FFN cache (default: off)",
-        ),
-    ),
-    ServeOption(
         "--max-context",
         "memory",
         dict(
@@ -858,13 +842,12 @@ SERVE_OPTIONS = (
         "--kv-format",
         "memory",
         dict(
-            choices=("int8", "bf16", "nvfp4", "q4h", "q4_0", "q4_0_unrotated"),
+            choices=("int8", "bf16", "nvfp4", "q4h"),
             default="int8",
             help="target KV cache storage (default: int8); bf16 uses about "
             "twice the memory; nvfp4, for Qwen4-35B-A3B alone, stores the "
             "4-bit KV the model was trained with, in about 0.58 times int8's "
-            "memory; q4_0 uses fixed rotation, q4_0_unrotated is its "
-            "validation control, q4h is experimental",
+            "memory; q4h is experimental",
         ),
         engine=EngineArgument("--kv-format"),
     ),
@@ -1325,54 +1308,6 @@ SERVE_OPTIONS = (
         ),
     ),
     ServeOption(
-        "--prompt-lookup",
-        "requests",
-        dict(
-            choices=("on", "off"),
-            default="off",
-            help="reuse matching prompt continuations (default: off)",
-        ),
-    ),
-    ServeOption(
-        "--prompt-lookup-min-match",
-        "requests",
-        dict(
-            type=int,
-            choices=(2, 3, 4),
-            default=2,
-            help="minimum lookup match length (default: 2)",
-        ),
-    ),
-    ServeOption(
-        "--compact-draft-head",
-        "requests",
-        dict(
-            choices=("on", "off"),
-            default="off",
-            help="enable validated compact draft head with --compact-draft-ranking FILE (default: off)",
-        ),
-    ),
-    ServeOption(
-        "--compact-draft-capacity",
-        "requests",
-        dict(
-            type=parse_compact_capacity,
-            default=98304,
-            metavar="ROWS",
-            help="compact vocabulary capacity (default: 98304)",
-        ),
-    ),
-    ServeOption(
-        "--compact-draft-ranking",
-        "requests",
-        dict(
-            type=parse_cache_dir,
-            default=None,
-            metavar="FILE",
-            help="explicit public draft ranking file; does not enable compact by itself",
-        ),
-    ),
-    ServeOption(
         "--encoder-submit-batch-size",
         "requests",
         dict(
@@ -1392,19 +1327,10 @@ SERVE_OPTIONS = (
         ),
     ),
     ServeOption(
-        "--fast-topk",
-        "requests",
-        dict(
-            choices=("on", "off"),
-            default="off",
-            help="use optional fast top-k sampling (default: off)",
-        ),
-    ),
-    ServeOption(
         "--activations",
         "requests",
         dict(
-            choices=("auto", "bf16", "q4h"),
+            choices=("auto", "bf16", "int8"),
             help="on M5 and later, auto rounds activations to 8 bits where the "
             "GPU multiplies them twice as fast and leaves the others bf16: long "
             "prompts through MLX 4-, 5- and 8-bit weights in groups of 64 and "
@@ -1412,9 +1338,8 @@ SERVE_OPTIONS = (
             "cache; bf16 keeps every activation "
             "bf16, for evaluations and bf16 parity (default: the model's: bf16 "
             "for Inkling-2, Qwen4-35B-A3B and Muse Glimmer, and auto for "
-            "every other model). q4h experimentally quantizes attention "
-            "queries to four bits on Qwen3.6-35B-A3B with Q4H KV and Apple10 "
-            "or newer GPUs",
+            "every other model). On Qwen4-35B-A3B, int8 quantizes "
+            "projection inputs independently of the KV format",
         ),
         engine=EngineArgument("--activations"),
     ),
@@ -1491,10 +1416,6 @@ def add_serve_arguments(parser, groups=None):
 
 def check_serve_arguments(parser, args):
     """The checks of the shared options that involve more than one."""
-    if args.activations == "q4h" and args.kv_format != "q4h":
-        parser.error("--activations q4h requires --kv-format q4h")
-    if args.compact_draft_head == "on" and args.compact_draft_ranking is None:
-        parser.error("--compact-draft-head on requires --compact-draft-ranking FILE")
     if args.ane_ffn_minimum_rows is not None and args.ane_ffn_share is None:
         parser.error("--ane-ffn-minimum-rows needs a fixed --ane-ffn-share")
     if (

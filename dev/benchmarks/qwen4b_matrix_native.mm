@@ -3,7 +3,6 @@
 #include "engine/Engine.hpp"
 #include "engine/RuntimeResources.hpp"
 #include "model/Runtime.hpp"
-#include "FfnTrace.hpp"
 #import <Foundation/Foundation.h>
 #include <chrono>
 #include <iostream>
@@ -25,8 +24,7 @@ std::string string(NSString *value) {
   return value.UTF8String;
 }
 kv::Format format(NSString *name) {
-  for (kv::Format candidate : {kv::Format::Int8, kv::Format::BFloat16,
-      kv::Format::Q4_0Hadamard, kv::Format::Q4_0Unrotated, kv::Format::Int4Hadamard})
+  for (kv::Format candidate : {kv::Format::Int8, kv::Format::BFloat16, kv::Format::Int4Hadamard})
     if (kv::formatName(candidate) == string(name)) return candidate;
   throw std::invalid_argument("unknown KV format");
 }
@@ -71,29 +69,6 @@ NSDictionary *memoryReport(RuntimeResources &resources, const ActualMemoryReport
     @"ane_bytes":@(report.aneFfnBytes), @"unclassified_bytes":@(report.backendAllocatedBytes - total),
     @"backend_current_bytes":@(report.backendAllocatedBytes), @"backend_peak_bytes":@(report.backendPeakAllocatedBytes),
     @"device_current_bytes":@(report.deviceCurrentAllocatedBytes), @"device_peak_bytes":@(report.devicePeakAllocatedBytes)};
-}
-
-NSArray *pathReport(const bench::FfnTrace::Counts &counts) {
-  NSMutableArray *rows = [NSMutableArray array];
-  for (const auto &[key, count] : counts) {
-    const auto &[scope, kernel, inputRows] = key;
-    [rows addObject:@{@"scope":[NSString stringWithUTF8String:scope.c_str()],
-      @"kernel":[NSString stringWithUTF8String:kernel.c_str()], @"rows":@(inputRows), @"submitted_dispatches":@(count)}];
-  }
-  return rows;
-}
-model::FfnWeightMode weightMode(NSString *value) {
-  if ([value isEqual:@"full_fp16"]) return model::FfnWeightMode::FullFp16;
-  if ([value isEqual:@"quantized"]) return model::FfnWeightMode::Quantized;
-  if ([value isEqual:@"limited_fp16"]) return model::FfnWeightMode::LimitedFp16;
-  throw std::invalid_argument("unknown FFN weight mode");
-}
-ops::FfnPrefillVariant prefillVariant(NSString *value) {
-  if ([value isEqual:@"baseline"]) return ops::FfnPrefillVariant::Baseline;
-  if ([value isEqual:@"m64n32"]) return ops::FfnPrefillVariant::M64N32;
-  if ([value isEqual:@"fused_m64n32"]) return ops::FfnPrefillVariant::FusedM64N32;
-  if ([value isEqual:@"q4k_group_scale"]) return ops::FfnPrefillVariant::Q4KGroupScale;
-  throw std::invalid_argument("unknown FFN prefill variant");
 }
 
 struct Observation {
@@ -143,6 +118,7 @@ public:
 #endif
   }
   void maskRequested(const ModelMaskRequest &) override { throw std::logic_error("unexpected mask"); }
+  void pixelsRequested(uint64_t, std::span<const uint32_t>) override { throw std::logic_error("unexpected image pixels request"); }
   void completed(uint64_t id, EngineFinishReason reason, bool bounded, uint32_t, uint32_t count,
                  uint32_t, std::span<const float>, const SpeculativeCounts &) override {
     auto &request = requests.at(id - 1);
@@ -150,7 +126,7 @@ public:
       throw std::runtime_error("forced generation did not finish at length");
     request.complete = true; request.end = Clock::now();
   }
-  void failed(uint64_t, LaneOutcome outcome, std::string message, uint32_t) override {
+  void failed(uint64_t, LaneOutcome outcome, std::string message, uint32_t, CapacityShortfall) override {
     throw std::runtime_error(std::string(laneOutcomeWire(outcome).code) + ": " + message);
   }
 };
@@ -160,7 +136,7 @@ NSDictionary *run(NSDictionary *payload) {
   if (![payload[@"mode"] isEqual:@"performance"] && ![payload[@"mode"] isEqual:@"correctness"])
     throw std::invalid_argument("explicit performance/correctness mode is required");
   const bool performance = [payload[@"mode"] isEqual:@"performance"];
-  const bool featureCorrectness = [payload[@"optional_features_correctness"] boolValue];
+  const bool extendedCorrectness = [payload[@"extended_correctness"] boolValue];
 #ifdef SPLASH_MATRIX_SWIFT27B
   constexpr uint32_t correctnessOutputLimit = 16384;
 #else
@@ -169,26 +145,20 @@ NSDictionary *run(NSDictionary *payload) {
   const uint32_t input = [parameters[@"input_tokens"] unsignedIntValue];
   const uint32_t output = [parameters[@"output_tokens"] unsignedIntValue];
   const uint32_t width = [parameters[@"concurrency"] unsignedIntValue];
-  if (featureCorrectness && (performance || input > 32768 || output > correctnessOutputLimit))
+  if (extendedCorrectness && (performance || input > 32768 || output > correctnessOutputLimit))
     throw std::invalid_argument("optional feature correctness requires correctness mode and input<=32768/output<=" + std::to_string(correctnessOutputLimit));
   tailSplits = [parameters[@"tail_prefill_splits"] unsignedIntValue];
   if (!width || width > 4 || prompts.count != width || !tailSplits || tailSplits > 16 ||
       ![parameters[@"ignore_eos"] boolValue] || ![parameters[@"cold_requests"] boolValue] ||
-      [parameters[@"auto_calibration"] boolValue] || (!featureCorrectness && [parameters[@"temperature"] doubleValue] != 0))
+      [parameters[@"auto_calibration"] boolValue] || (!extendedCorrectness && [parameters[@"temperature"] doubleValue] != 0))
     throw std::invalid_argument("invalid fixed matrix contract");
-  const bool cacheExperiment = parameters[@"ffn_weight_mode"] != nil;
 #ifdef SPLASH_MATRIX_SWIFT27B
   constexpr bool reportMemory = true;
 #else
-  const bool reportMemory = cacheExperiment;
+  constexpr bool reportMemory = false;
 #endif
-  const bool stageProfile = [parameters[@"ffn_stage_profile"] boolValue];
-  if (stageProfile && (!performance || !cacheExperiment)) throw std::invalid_argument("stage profiling is a separate explicit performance diagnostic");
-  const bool longCorrectness = [payload[@"ffn_long_correctness"] boolValue];
-  if (longCorrectness && (performance || !cacheExperiment || width != 1 || input != 32768 || (output != 512 && output != 2048)))
-    throw std::invalid_argument("long FFN correctness requires correctness mode, C1 and exact32768 input/512 or2048 output");
-  if (!performance && !longCorrectness && !featureCorrectness && (input > (cacheExperiment ? 2048U : 128U) || output > 32))
-    throw std::invalid_argument("correctness limit is input128/output32, or input2048 with explicit FFN cache mode");
+  if (!performance && !extendedCorrectness && (input > 128 || output > 32))
+    throw std::invalid_argument("correctness limit is input128/output32");
 #ifdef SPLASH_MATRIX_SWIFT27B
   if (performance && (input != 32768 || output != 16384))
     throw std::invalid_argument("Swift performance requires exact32768 input and16384 output");
@@ -200,17 +170,6 @@ NSDictionary *run(NSDictionary *payload) {
   if (draft && [parameters[@"drafter_block_size"] unsignedIntValue] != model::ExecutionLimits::draftQueryRows)
     throw std::invalid_argument("binary draft block mismatch");
   RuntimeResourcesConfig config;
-  NSDictionary *featureSettings = payload[@"optional_features"];
-  config.optionalFeatures.promptLookup = [featureSettings[@"prompt_lookup"] boolValue];
-  config.optionalFeatures.compactDraftHead = [featureSettings[@"compact_draft_head"] boolValue];
-  config.optionalFeatures.fastTopK = [featureSettings[@"fast_topk"] boolValue];
-  if (featureSettings[@"compact_draft_ranking"])
-    config.optionalFeatures.compactRanking = string(featureSettings[@"compact_draft_ranking"]);
-  if (featureSettings[@"lookup_minimum_match"])
-    config.optionalFeatures.lookupMinimumMatch = [featureSettings[@"lookup_minimum_match"] unsignedIntValue];
-  if (featureSettings[@"compact_capacity"])
-    config.optionalFeatures.compactCapacity = [featureSettings[@"compact_capacity"] unsignedIntValue];
-  config.optionalFeatures.validate();
   config.modelRoot = string(payload[@"model_root"]);
   config.metallibPath = string(payload[@"metallib"]);
   config.model = model::inspectModelRoot(config.modelRoot);
@@ -218,8 +177,6 @@ NSDictionary *run(NSDictionary *payload) {
   if (!std::holds_alternative<model::Qwen3_8Layout>(config.model.target) ||
       !draft || config.model.draft.kind != model::DraftKind::DFlash2)
     throw std::invalid_argument("Swift matrix requires Qwen3.8-27B with DFlash2");
-  if (cacheExperiment)
-    throw std::invalid_argument("4B FFN experiment options are unsupported for Swift 27B");
 #else
   if ((!std::holds_alternative<model::Qwen3_5_4BLayout>(config.model.target) &&
        !std::holds_alternative<model::Qwen3_5_4BDFlashLayout>(config.model.target)) ||
@@ -227,11 +184,6 @@ NSDictionary *run(NSDictionary *payload) {
     throw std::invalid_argument("matrix requires Qwen3.5-4B and Standard DFlash or NoDraft");
 #endif
   if (config.model.hasDraft() != draft) throw std::invalid_argument("model drafter mismatch");
-  NSString *ffnMode = parameters[@"ffn_weight_mode"] ?: @"full_fp16";
-  auto trace = std::make_shared<bench::FfnTrace>();
-  NSString *ffnVariant = parameters[@"ffn_prefill_variant"] ?: @"baseline";
-  config.ffnLoading = {weightMode(ffnMode), [parameters[@"ffn_cache_budget_bytes"] unsignedLongLongValue], prefillVariant(ffnVariant), cacheExperiment};
-  if (cacheExperiment) config.submissionObserver = [trace](const metal::Command &command) { trace->submitted(command); };
   config.kvFormat = format(parameters[@"kv_format"]);
   config.buildId = string(payload[@"identity"][@"code_sha256"]);
   config.maximumMemoryBytes = [parameters[@"memory_budget_bytes"] unsignedLongLongValue];
@@ -241,11 +193,8 @@ NSDictionary *run(NSDictionary *payload) {
     throw std::invalid_argument("ANE must use manual share0.5/minimum512");
   config.aneFfn = AneFfnSetting::fromGiven(ane ? 0.5 : 0.0, 512);
   const uint32_t context = [parameters[@"context_tokens"] unsignedIntValue];
-  if (config.optionalFeatures.compactDraftHead && config.optionalFeatures.compactRanking.empty())
-    config.optionalFeatures.compactRanking = config.modelRoot / "head-ranked.splash";
   auto resources = RuntimeResources::create(config, context);
   model::Runtime runtime(resources->modelContext());
-  const auto setupTrace = trace->snapshot();
   double warmupSeconds = 0;
   // Equalize pipeline/FFN cache preparation before future measurements.
   // These direct runtime requests do not publish a prefix in Engine Cache.
@@ -259,13 +208,8 @@ NSDictionary *run(NSDictionary *payload) {
   engineConfig.maxContext = context;
   engineConfig.vocabularySize = std::visit([](const auto &target) { return target.vocabularySize; }, config.model.target);
   connectToGovernor(engineConfig, resources->memoryGovernor());
-  if (stageProfile) {
-    const auto unavailable = resources->backend().setTimestampObserver([trace](const metal::CommandTimestampProfile &profile) { trace->timed(profile); });
-    if (!unavailable.empty()) throw std::runtime_error("stage timestamp profiling unavailable: " + unavailable);
-  }
   NSMutableDictionary *memoryPoints = [NSMutableDictionary dictionary];
   if (reportMemory) memoryPoints[@"ready"] = memoryReport(*resources, resources->actualMemoryReport(runtime.actualRuntimeMemory()));
-  const auto requestTrace = trace->snapshot();
   std::optional<ActualMemoryReport> prefillMemory;
   double telemetrySeconds = 0;
   Events events(width, input);
@@ -282,7 +226,7 @@ NSDictionary *run(NSDictionary *payload) {
     request.id = i + 1; request.maxNewTokens = output; request.returnProgress = true;
     request.deadlineMilliseconds = 1800000.0;
     request.flags = RequestIgnoreEndOfSequence;
-    if (featureCorrectness) {
+    if (extendedCorrectness) {
       request.sampling.temperature = [parameters[@"temperature"] floatValue];
       request.sampling.topK = [parameters[@"top_k"] unsignedIntValue];
       request.sampling.topP = parameters[@"top_p"] ? [parameters[@"top_p"] floatValue] : 1.0F;
@@ -338,26 +282,7 @@ NSDictionary *run(NSDictionary *payload) {
       @"enabled":@(ranAne), @"share":@(after.share), @"minimum_rows":@(after.minimumRows),
       @"auto_calibration":@NO, @"evaluations":@(after.evaluations - aneBefore.evaluations),
       @"fallback_reason":[NSString stringWithUTF8String:after.reason.empty() ? "no qualifying prefill evaluations" : after.reason.c_str()]}} mutableCopy];
-  const auto features = runtime.optionalFeatureReport();
   result[@"target_manifest_sha256"] = [NSString stringWithUTF8String:resources->cacheIdentity().targetModelSha256.c_str()];
-  result[@"optional_features"] = @{
-    @"configured":@{@"prompt_lookup":@(features.configured.promptLookup),
-                    @"compact_draft_head":@(features.configured.compactDraftHead),
-                    @"fast_topk":@(features.configured.fastTopK)},
-    @"lookup_minimum_match":@(features.configured.lookupMinimumMatch), @"lookup_maximum_match":@4,
-    @"compact_requested_capacity":@(features.configured.compactCapacity), @"compact_capacity":@(features.compactCapacity),
-    @"lookup_hits":@(features.lookupHits), @"lookup_attempts":@(features.lookupAttempts),
-    @"lookup_accepted_tokens":@(features.lookupAccepted),
-    @"lookup_fallback_reason":[NSString stringWithUTF8String:features.lookupReason.c_str()],
-    @"compact_cycles":@(features.compactCycles), @"compact_fallbacks":@(features.compactFallbacks),
-    @"compact_rows":@(features.compactRows),
-    @"compact_validated":@(features.compactValidated), @"compact_validation_comparisons":@(features.compactValidationComparisons),
-    @"compact_validation_max_error":@(features.compactValidationMaximumError),
-    @"compact_coverage_fallbacks":@(features.compactCoverageFallbacks), @"compact_request_fallbacks":@(features.compactRequestFallbacks),
-    @"compact_fallback_reason":[NSString stringWithUTF8String:features.compactReason.c_str()],
-    @"fast_topk_selections":@(features.fastTopKSelections), @"fast_topk_fallbacks":@(features.fastTopKFallbacks),
-    @"fast_topk_fallback_reason":[NSString stringWithUTF8String:features.fastTopKReason.c_str()],
-    @"extra_metal_bytes":@(features.extraMetalBytes)};
   if (reportMemory) {
     memoryPoints[@"end"] = memoryReport(*resources, resources->actualMemoryReport(runtime.actualRuntimeMemory()));
     if (prefillMemory) memoryPoints[@"prefill_complete"] = memoryReport(*resources, *prefillMemory);
@@ -366,26 +291,7 @@ NSDictionary *run(NSDictionary *payload) {
 #ifdef SPLASH_MATRIX_SWIFT27B
     if ([memoryPoints[@"end"][@"ffn_fp16_cache_bytes"] unsignedLongLongValue] != 0)
       throw std::runtime_error("Swift retained unexpected full FP16 FFN cache");
-    result[@"actual_ffn_weight_mode"] = @"existing_quantized_path";
-#else
-    result[@"actual_ffn_weight_mode"] = ffnMode;
 #endif
-    result[@"actual_ffn_prefill_variant"] = ffnVariant;
-    result[@"ffn_paths"] = pathReport(trace->since(requestTrace));
-    result[@"startup_ffn_paths"] = pathReport(setupTrace);
-    result[@"warmup_ffn_paths"] = pathReport([&] { bench::FfnTrace::Counts delta; for (const auto &[key, count] : requestTrace) { const auto old = setupTrace.find(key); const auto difference = count - (old == setupTrace.end() ? 0 : old->second); if (difference) delta[key] = difference; } return delta; }());
-  }
-  if (stageProfile) {
-    if (!trace->timingError().empty()) throw std::runtime_error(trace->timingError());
-    NSMutableArray *stages = [NSMutableArray array];
-    for (const auto &[name, stage] : trace->stages())
-      [stages addObject:@{@"scope":[NSString stringWithUTF8String:name.c_str()], @"dispatches":@(stage.dispatches),
-        @"gpu_ticks":@(stage.ticks), @"estimated_gpu_seconds":@(stage.estimatedSeconds)}];
-    if (!stages.count) throw std::runtime_error("stage timestamp profile has no samples");
-    result[@"ffn_stage_profile"] = @{@"diagnostic_only":@YES, @"counter_barriers":@YES,
-      @"sampling":trace->encoderBoundarySamples() ? @"encoder_boundary" : @"dispatch_boundary",
-      @"seconds_definition":@"GPU timestamp deltas scaled to each command GPU span; event gap includes wait and encoder transition",
-      @"gpu_command_span_seconds":@(trace->gpuSpanSeconds()), @"stages":stages};
   }
   if (performance) {
     if (!tailPlanCalls) throw std::runtime_error("tail split override was not exercised");

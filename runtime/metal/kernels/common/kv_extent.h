@@ -27,7 +27,6 @@ inline device uchar *splash_kv_extent(SplashKvPage page, uint index) {
 // a (KV head, token)'s (kv_paging.h SplashKvFormat).
 template <uint KVHeads, uint HeadDim, typename CacheElement> struct SplashKvPageBytes {
   static constexpr constant bool Packed4 = is_same<CacheElement, uchar>::value;
-  static constexpr constant bool Blocked4 = is_same<CacheElement, SplashQ4Block>::value;
   // A format with a scale of its own a (KV head, token): INT8's and q4h's.
   static constexpr constant bool Quantized = SplashKvFormat<CacheElement>::TokenScales;
   static constexpr constant uint TokenData = splash_kv_data_bytes<CacheElement, HeadDim>();
@@ -89,8 +88,8 @@ template <uint KVHeads, uint HeadDim, typename CacheElement> struct SplashKvAddr
         tensors.value_scales = reinterpret_cast<device Scale *>(region + value_scales_offset) + scale_index;
       }
     } else {
-      // A packed format's slab (q4h's adjacent nibbles, Q4_0's 18-byte blocks,
-      // NVFP4's E2M1 bytes) by the bytes of a (KV head, token): the page's,
+      // A packed format's slab (q4h's adjacent nibbles, NVFP4's E2M1 bytes)
+      // by the bytes of a (KV head, token): the page's,
       // then the heads' before it, each head's rows of every token.
       const ulong data = ulong(index) * Bytes::Data + ulong(head) * SplashKvPageTokens * Bytes::TokenData;
       tensors.keys = reinterpret_cast<device Stored *>(region + data);

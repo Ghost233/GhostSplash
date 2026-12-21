@@ -223,7 +223,7 @@ public:
   // SplashKvAddressing places them.
   template <typename T>
   [[nodiscard]] T *row(uint32_t layer, uint32_t tensor, uint32_t page, uint32_t head, uint32_t token) const {
-    if (tensor == SPLASH_KV_VALUES && !layout_.valuesTokenMajor)
+    if (tensor == SPLASH_KV_VALUES && !layout_.valuesTokenMajor && layout_.format != kv::Format::Int4Hadamard)
       throw std::logic_error("dimension-major values hold no token's row");
     const uint64_t width = tensor % 2 ? layout_.scaleBytesPerTokenHead() : layout_.dataBytesPerTokenHead();
     return reinterpret_cast<T *>(slab<std::byte>(layer, tensor, page) +
@@ -235,7 +235,7 @@ public:
   [[nodiscard]] std::vector<std::byte *> tokenBytes(uint32_t layer, uint32_t tensor, uint32_t page, uint32_t head,
                                                     uint32_t token) const {
     std::vector<std::byte *> bytes;
-    if (tensor == SPLASH_KV_VALUES && !layout_.valuesTokenMajor) {
+    if (tensor == SPLASH_KV_VALUES && !layout_.valuesTokenMajor && layout_.format != kv::Format::Int4Hadamard) {
       const uint32_t element = layout_.dataBytesPerTokenHead() / layout_.headDimension;
       std::byte *values = slab<std::byte>(layer, tensor, page);
       for (uint32_t dimension = 0; dimension < layout_.headDimension; ++dimension)

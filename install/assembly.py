@@ -304,7 +304,8 @@ def _well_formed(record):
 def _source_files(record):
     """Local components never become Hub-owned just because they are in
     a subdirectory of a source's snapshot."""
-    local_draft = record["sources"]["draft"]["revision"] is None
+    draft = record["sources"]["draft"]
+    local_draft = draft is not None and draft["revision"] is None
     for name, entry in record["files"].items():
         if name.startswith("lora/") or (local_draft and name.startswith("draft/")):
             continue

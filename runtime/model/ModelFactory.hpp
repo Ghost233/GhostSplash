@@ -5,8 +5,6 @@
 #include "ExpertChunkLayout.hpp"
 #include "GgufImage.hpp"
 #include "ModelDescriptor.hpp"
-#include "FfnLoadOptions.hpp"
-#include "model/OptionalFeatures.hpp"
 #include "Qwen3_6Moe.hpp"
 #include "Qwen3_8.hpp"
 #include "VisionLoader.hpp"
@@ -60,7 +58,6 @@ struct ModelLoadOptions final {
   uint64_t expertFloorBytes = 0;
   double expertFloorShare = kExpertFloorShare;
   std::shared_ptr<SsdReaders> readers;
-  FfnLoadOptions ffn;
   gguf::Float16Weights weights = gguf::Float16Weights::Published;
 };
 
@@ -70,7 +67,6 @@ struct ModelLoadTimings final {
 };
 
 struct LoadedModel final {
-  FfnLoadOptions ffnOptions;
   ModelLoadTimings loadTimings;
   ModelDescriptor descriptor;
   // The memory of every image the weights below are views of.
@@ -154,7 +150,6 @@ struct RuntimeContext final {
   KvBlockCache *blockCache = nullptr;
   KvHistoryStream *historyStream = nullptr;
   VerifyRows verifyRows = VerifyRows::Auto;
-  OptionalFeatures optionalFeatures{};
   // What a start keeps of the step costs its decode warmups measure on this
   // Mac (Runtime::warmupDecodeBatch, StepCosts::text): the line a lane
   // count's were remembered as, if any, which the runtime reads when it is
@@ -183,10 +178,6 @@ struct RuntimeContext final {
 // Validates only the interface between independently defined target and draft
 // architectures. Each architecture validates its own tensor and state layout.
 void requireCompatibleModel(const LoadedModel &model);
-
-// Legacy benchmark entry point; sizing follows the same path as production.
-[[nodiscard]] uint64_t modelWeightBytes(const std::filesystem::path &root, const ModelDescriptor &descriptor,
-                                       FfnLoadOptions ffn = {});
 
 // The rows of a family's streamed table that a step stages and prefetches,
 // beside Qwen4Exp.hpp's: the Qwen3.5 families and Flint have no table to
@@ -258,21 +249,12 @@ struct StreamedParts final {
 // whatever streams of it as it loaded, of a runtime of `lanes` lanes
 // (QwenTargetGeometry::lanes), with sharded selection's scratch where
 // `shardedSelection` (ModelMemoryPlan::plannedWithShardedSelection; the
-// engine's plan takes it in later, ModelMemoryPlan::holdShardedSelection), and
-// the buffers the optional features `features` hold set aside (--fast-topk's
-// workspace, a compact draft head's weights).
+// engine's plan takes it in later, ModelMemoryPlan::holdShardedSelection).
 [[nodiscard]] ModelMemoryPlan
 plannedRuntimeMemory(const LoadedModel &model,
                      const ops::ExecutionPlans &operators,
                      kv::Format kvFormat, ops::GdnStateFormat stateFormat, StreamedParts parts,
-                     uint32_t lanes = ExecutionLimits::defaultLanes,
-                     const OptionalFeatures &features = {}, bool shardedSelection = true);
-[[nodiscard]] inline ModelMemoryPlan plannedRuntimeMemory(
-    const LoadedModel &model, const ops::ExecutionPlans &operators, kv::Format format,
-    ops::GdnStateFormat stateFormat = ops::GdnStateFormat::Float32, const OptionalFeatures &features = {}) {
-  return plannedRuntimeMemory(model, operators, format, stateFormat, StreamedParts::loaded(model),
-                              ExecutionLimits::defaultLanes, features);
-}
+                     uint32_t lanes = ExecutionLimits::defaultLanes, bool shardedSelection = true);
 // Those of a model of `descriptor` whose target's files give `target`
 // (plannedTargetGeometry) with `parts` streaming, before it loads: they plan
 // the stores of every part that may stream (engine::planStreamedMemory).
@@ -281,7 +263,6 @@ plannedRuntimeMemory(const LoadedModel &model,
                                                    const ops::ExecutionPlans &operators, kv::Format kvFormat,
                                                    ops::GdnStateFormat stateFormat, StreamedParts parts,
                                                    uint32_t lanes = ExecutionLimits::defaultLanes,
-                                                   const OptionalFeatures &features = {},
                                                    bool shardedSelection = true);
 [[nodiscard]] std::unique_ptr<RuntimeModel>
 createRuntime(RuntimeContext context);

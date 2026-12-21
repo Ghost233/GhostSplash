@@ -141,49 +141,7 @@ def effective_lines(status, readiness, args=None):
     )
     yield f"  Prefill block = {features.get('prefill_token_budget', 'unknown')} tokens (compiled)"
     yield f"  Prefill warmup geometry = {_text(status.get('warmup', {}).get('detail', 'unknown'))}"
-    quantized_ffn = features.get("experimental_quantized_ffn")
-    yield (
-        "  Experimental quantized FFN = "
-        + (
-            "on"
-            if quantized_ffn is True
-            else "off"
-            if quantized_ffn is False
-            else "unknown"
-        )
-    )
     yield f"  FFN FP16 cache = {features.get('ffn_cache_bytes', 'unknown')} bytes"
-    optional = features.get("optional", {})
-    for label, key, reason in (
-        ("Prompt lookup", "prompt_lookup", "lookup_reason"),
-        ("Fast top-k", "fast_topk", "fast_topk_reason"),
-    ):
-        enabled = optional.get(key)
-        state = (
-            "on (conditional)"
-            if enabled is True
-            else "off"
-            if enabled is False
-            else "unknown"
-        )
-        if key == "prompt_lookup" and enabled is True and drafter == "none":
-            state = "unavailable (no drafter)"
-        yield f"  {label} = {state}; reason={_text(optional.get(reason) or 'none')}"
-    compact = optional.get("compact_draft_head")
-    state = "off" if compact is False else "unknown"
-    if compact is True:
-        state = (
-            "validated"
-            if optional.get("compact_validated") is True
-            else "error (not validated)"
-        )
-    yield (
-        f"  Compact = {state}; capacity={optional.get('compact_capacity', 'unknown')}; "
-        f"maximum_error={optional.get('compact_validation_maximum_error', 'unknown')}; "
-        f"coverage_fallbacks={optional.get('compact_coverage_fallbacks', 'unknown')}; "
-        f"request_fallbacks={optional.get('compact_request_fallbacks', 'unknown')}; "
-        f"reason={_text(optional.get('compact_reason') or 'none')}"
-    )
 
 
 def failure_line(stage, error, args):

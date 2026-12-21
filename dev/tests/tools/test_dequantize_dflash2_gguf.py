@@ -162,6 +162,18 @@ class DraftGgufConversionTests(unittest.TestCase):
         expected = (np.arange(-16, 16, dtype=np.float32) * 0.125).view(np.uint32) >> 16
         np.testing.assert_array_equal(actual, expected)
 
+    def test_bf16_preserves_weight_bits(self):
+        weights = np.array([0x3F80, 0x8000, 0x0001, 0xBF80], dtype="<u2")
+        tensor = SimpleNamespace(
+            name="weight", tensor_type=GGMLQuantizationType.BF16, data=weights
+        )
+        np.testing.assert_array_equal(
+            np.concatenate(list(converted_chunks(tensor))), weights
+        )
+        weights[0] = 0x7F80
+        with self.assertRaisesRegex(ValueError, "nonfinite"):
+            list(converted_chunks(tensor))
+
     def test_flash_next_q8_conversion_preserves_shapes_and_capture_mapping(self):
         with TemporaryDirectory() as temporary:
             root = Path(temporary)

@@ -1,7 +1,6 @@
 #include "ops/DraftSelector.hpp"
 
 #include "metal/abi/Sampling.h"
-#include "metal/abi/OptionalFeatures.h"
 #include "ops/BufferExtent.hpp"
 #include "ops/KernelCalibration.hpp"
 
@@ -88,12 +87,7 @@ void DraftSelector::add(metal::CommandGraph &graph, const DraftSelectorBuffers &
   if (!(softcap >= 0.0F && std::isfinite(softcap)))
     throw std::invalid_argument("invalid draft selector softcap");
   const uint32_t count = static_cast<uint32_t>(lanes.size());
-  if (buffers.compactMapping && (!buffers.compactVocabulary || buffers.compactVocabulary > vocabulary_ ||
-      !buffers.compactValidRows || buffers.compactValidRows > buffers.compactVocabulary))
-    throw std::invalid_argument("invalid compact draft selector vocabulary");
-  if (buffers.compactMapping)
-    requireBytes(buffers.compactMapping, uint64_t{buffers.compactVocabulary} * sizeof(uint32_t), "compact token mapping");
-  const uint32_t tokenLimit = buffers.compactMapping ? buffers.compactVocabulary : vocabulary_;
+  const uint32_t tokenLimit = vocabulary_;
   const uint64_t proposalRows = uint64_t{count} * kPositions;
   const std::span<const DraftTokenRun> runs = std::span(logits.runs).first(logits.count);
   if (runs.empty() || runs.front().lanes != count)
@@ -177,12 +171,6 @@ void DraftSelector::add(metal::CommandGraph &graph, const DraftSelectorBuffers &
   graph.add("draft_select_top16_sharded",
             {buffers.logits, buffers.partialIds, buffers.partialValues},
             params, {uint64_t{count} * kPositions * shards, 1, 1});
-  if (buffers.compactMapping) {
-    const uint32_t entries = count * kPositions * shards * SPLASH_DRAFT_CANDIDATES;
-    const CompactMapParams mapping{entries, buffers.compactVocabulary, buffers.compactValidRows, 0};
-    graph.add("compact_map_partials", {buffers.partialIds, buffers.compactMapping}, mapping,
-              {(uint64_t{entries} + 255) / 256, 1, 1});
-  }
   if (unaryOnly) {
     graph.add("draft_select_unary_edges",
               {buffers.partialIds, buffers.partialValues, buffers.candidates, buffers.unary},

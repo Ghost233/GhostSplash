@@ -226,8 +226,6 @@ std::string ServingRuntime::statusJson() {
     features.draftTokens = descriptor.draft.proposalTokens();
   }
   features.ffnCacheBytes = context.model.targetFfnCacheAllocatedBytes();
-  features.experimentalQuantizedFfn = context.model.ffnOptions.mode == model::FfnWeightMode::Quantized;
-  features.optional = model_->optionalFeatureReport();
   StatusSample sample{.engine = nativeLoop_->statusSnapshot(),
                       .resourceWait = nativeLoop_->resourceWaitSnapshot(),
                       .weights = nativeLoop_->weightsSnapshot(),

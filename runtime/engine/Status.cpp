@@ -79,30 +79,13 @@ void writeAneFfn(json::Writer &w, const AneFfnSnapshot &split, uint64_t reruns) 
 }
 
 void writeFeatures(json::Writer &w, const RuntimeFeatureSnapshot &features) {
-  const auto &report = features.optional;
   w.object("startup_features", [&] {
     w.field("drafter", features.drafter)
         .field("draft_layers", features.draftLayers)
         .field("draft_block_size", features.draftBlockSize)
         .field("draft_tokens", features.draftTokens)
         .field("prefill_token_budget", model::ExecutionLimits::prefillTokenBudget)
-        .field("ffn_cache_bytes", features.ffnCacheBytes)
-        .field("experimental_quantized_ffn", features.experimentalQuantizedFfn);
-    w.object("optional", [&] {
-      w.field("prompt_lookup", report.configured.promptLookup)
-          .field("lookup_reason", report.lookupReason)
-          .field("compact_draft_head", report.configured.compactDraftHead)
-          .field("compact_validated", report.compactValidated)
-          .field("compact_capacity", report.compactCapacity)
-          .field("compact_validation_comparisons", report.compactValidationComparisons)
-          .field("compact_validation_maximum_error", report.compactValidationMaximumError)
-          .field("compact_coverage_fallbacks", report.compactCoverageFallbacks)
-          .field("compact_request_fallbacks", report.compactRequestFallbacks)
-          .field("compact_reason", report.compactReason)
-          .field("fast_topk", report.configured.fastTopK)
-          .field("fast_topk_reason", report.fastTopKReason)
-          .field("extra_metal_bytes", report.extraMetalBytes);
-    });
+        .field("ffn_cache_bytes", features.ffnCacheBytes);
   });
 }
 
@@ -488,7 +471,7 @@ void writeIdentity(json::Writer &w, const engine::RuntimeCacheIdentity &cacheIde
           .field("dtype", kv::storageFormatName(kvFormat, cacheIdentity.kvLayout.valuesTokenMajor))
           .field("block_tokens", kv::kPageTokens)
           .field("cached_states", cacheIdentity.cachedStates)
-          .field("activations", cacheIdentity.activations == ops::Int8Activations::On ? "auto" : "bf16")
+          .field("activations", ops::activationPrecisionName(cacheIdentity.activations))
           .key("rope_scaling");
       writeRopeScaling(w, cacheIdentity.ropeScaling);
     });

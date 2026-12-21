@@ -87,7 +87,7 @@ inline constexpr DFlashDraftLayout kQwen3_5_4BDFlashDraftLayout{
 
 using Qwen3_5_0_8BWeights = QwenTargetWeights<Qwen3_5_0_8BLayout, Qwen3_8LayerWeights>;
 [[nodiscard]] Qwen3_5_0_8BWeights loadQwen3_5_0_8BWeights(metal::MetalBackend &, Qwen3_5_0_8BLayout, const QwenTargetFiles &);
-void buildQwen3_5_0_8BPrefillCache(metal::MetalBackend &, WeightImages &, Qwen3_5_0_8BWeights &, uint64_t budgetBytes = UINT64_MAX);
+void buildQwen3_5_0_8BPrefillCache(metal::MetalBackend &, WeightImages &, Qwen3_5_0_8BWeights &);
 
 using Qwen3_5_4BWeights = QwenTargetWeights<Qwen3_5_4BLayout, Qwen3_8LayerWeights>;
 using Qwen3_5_4BDFlashWeights = QwenTargetWeights<Qwen3_5_4BDFlashLayout, Qwen3_8LayerWeights>;
@@ -95,7 +95,7 @@ using Qwen3_5_4BDFlashWeights = QwenTargetWeights<Qwen3_5_4BDFlashLayout, Qwen3_
 loadQwen3_5_4BDFlashWeights(metal::MetalBackend &backend, Qwen3_5_4BDFlashLayout layout,
                            const QwenTargetFiles &files);
 void buildQwen3_5_4BPrefillCache(metal::MetalBackend &backend, WeightImages &images,
-                                Qwen3_5_4BDFlashWeights &weights, uint64_t budgetBytes = UINT64_MAX);
+                                Qwen3_5_4BDFlashWeights &weights);
 
 
 [[nodiscard]] Qwen3_5_4BWeights
@@ -105,6 +105,6 @@ loadQwen3_5_4BWeights(metal::MetalBackend &backend, Qwen3_5_4BLayout layout,
 // Called after every source image is loaded, so restore rebuilds caches
 // only after all quantized source planes are available.
 void buildQwen3_5_4BPrefillCache(metal::MetalBackend &backend, WeightImages &images,
-                               Qwen3_5_4BWeights &weights, uint64_t budgetBytes = UINT64_MAX);
+                               Qwen3_5_4BWeights &weights);
 
 } // namespace splash::model

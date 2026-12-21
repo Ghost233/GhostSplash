@@ -7,7 +7,6 @@
 #include "model/CommandCost.hpp"
 #include "model/ElasticPool.hpp"
 #include "model/StateTransfer.hpp"
-#include "model/OptionalFeatures.hpp"
 #include "model/WeightMemory.hpp"
 
 #include <algorithm>
@@ -1295,7 +1294,6 @@ public:
     static_cast<void>(use);
     throw std::logic_error("the runtime has no prefill buffers of a dense FFN");
   }
-  [[nodiscard]] virtual OptionalFeatureReport optionalFeatureReport() const { return {}; }
 };
 
 } // namespace model

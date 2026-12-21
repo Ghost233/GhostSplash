@@ -143,7 +143,7 @@ std::string familyValues() {
         // states than auto's: a namespace of their own, while auto's is the
         // golden's.
         engine::RuntimeCacheIdentity bf16 = identity;
-        bf16.activations = ops::Int8Activations::Off;
+        bf16.activations = ops::ActivationPrecision::Bf16;
         require(engine::persistentCacheNamespace(bf16, states) != engine::persistentCacheNamespace(identity, states),
                 "bf16 activations shared auto's persistent cache namespace");
       }

@@ -86,8 +86,7 @@ StreamableWeights targetWeights(const Layout &layout, const Plan &plan, gguf::Pl
 } // namespace
 
 StreamableWeights streamableWeights(const std::filesystem::path &root, const ModelDescriptor &descriptor,
-                                    gguf::PlanOptions streams, FfnLoadOptions ffn) {
-  requireFfnLoadOptions(ffn);
+                                    gguf::PlanOptions streams) {
   StreamableWeights result = std::visit(
       [&](const auto &layout) {
         const std::filesystem::path directory = root / "target";
@@ -103,21 +102,14 @@ StreamableWeights streamableWeights(const std::filesystem::path &root, const Mod
           if constexpr (std::is_same_v<Layout, Qwen3_5_4BLayout> ||
                         std::is_same_v<Layout, Qwen3_5_4BDFlashLayout> ||
                         std::is_same_v<Layout, Qwen3_5_0_8BLayout>) {
-            if (ffn.mode != FfnWeightMode::Quantized) {
-              const uint64_t limit = ffn.mode == FfnWeightMode::LimitedFp16 ? ffn.budgetBytes : UINT64_MAX;
-              uint64_t cache = 0;
-              for (const gguf::Image &image : images({}))
-                for (const gguf::Repack &repack : image.repacks)
-                  if (std::ranges::any_of(repack.sources, [](const auto &source) {
-                        return source.name.ends_with(".ffn_gate.weight") ||
-                               source.name.ends_with(".ffn_up.weight") ||
-                               source.name.ends_with(".ffn_down.weight");
-                      })) {
-                    const uint64_t bytes = repack.rows * repack.columns * sizeof(uint16_t);
-                    if (bytes <= limit - cache) cache += alignUp(bytes);
-                  }
-              weights.loadedBytes += cache;
-            }
+            for (const gguf::Image &image : images({}))
+              for (const gguf::Repack &repack : image.repacks)
+                if (std::ranges::any_of(repack.sources, [](const auto &source) {
+                      return source.name.ends_with(".ffn_gate.weight") ||
+                             source.name.ends_with(".ffn_up.weight") ||
+                             source.name.ends_with(".ffn_down.weight");
+                    }))
+                  weights.loadedBytes += alignUp(repack.rows * repack.columns * sizeof(uint16_t));
           }
           return weights;
         }

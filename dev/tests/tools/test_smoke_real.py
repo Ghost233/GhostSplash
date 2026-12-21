@@ -114,16 +114,12 @@ class SmokeRealTests(unittest.TestCase):
             ("bf16", "none", "none"),
             ("nvfp4", "e2m1_block16", "float8_e4m3"),
             ("q4h", "symmetric_int4_hadamard", "float32"),
-            ("q4_0", "ggml_q4_0", "float16_group32"),
-            ("q4_0_unrotated", "ggml_q4_0", "float16_group32"),
         ):
             kv = {
                 "format": format,
                 "quantization": quantization,
                 "scale_type": scale_type,
             }
-            if format in ("q4_0", "q4_0_unrotated"):
-                kv["rotation"] = "hadamard_qk256_v64_v1" if format == "q4_0" else "none"
             status = {
                 "ready": True,
                 "metal": {"healthy": True},

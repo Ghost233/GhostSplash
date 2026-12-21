@@ -617,9 +617,7 @@ void run(const std::string &metallib) {
                     512 * compactLayout.bytesPerModelPage(),
             "model-provided compact Q8 geometry was not honored");
 
-    for (const auto layout : {bf16Layout, compactBf16Layout,
-                             kv::Layout{8, 4, 256, kv::Format::Q4_0Hadamard},
-                             kv::Layout{8, 4, 256, kv::Format::Q4_0Unrotated}}) {
+    for (const auto layout : {bf16Layout, compactBf16Layout}) {
         const uint32_t extent = layout.minimumExtentPages();
         kv::PageStorage bf16(backend, governor.allocationAdmission(), layout,
                              2 * extent, extent);

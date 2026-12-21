@@ -64,7 +64,7 @@ struct RuntimeCacheIdentity {
   // --cached-states (none without GDN layers) and --activations, which
   // every cached page and state was computed at.
   std::string_view cachedStates = "int8";
-  ops::Int8Activations activations = ops::Int8Activations::On;
+  ops::ActivationPrecision activations = ops::ActivationPrecision::Auto;
 };
 
 [[nodiscard]] RuntimeCacheIdentity makeRuntimeCacheIdentity(std::string_view combinedManifestSha256,
@@ -77,9 +77,8 @@ struct RuntimeCacheIdentity {
 // state layouts, the target's RoPE scaling, bf16 activations and the format
 // of the cache's files. The build is not part of it; a change to what a copy holds bumps
 // the cache's format instead.
-[[nodiscard]] std::string
-persistentCacheNamespace(const RuntimeCacheIdentity &identity,
-                         const model::CompositeStateLayout &states, ops::ActivationPrecision activations = ops::ActivationPrecision::Auto);
+[[nodiscard]] std::string persistentCacheNamespace(const RuntimeCacheIdentity &identity,
+                                                   const model::CompositeStateLayout &states);
 
 // A persistent cache tier's directory, and the files of its KV copies, one
 // for each component of a block (kv::Component), base first, and of its
@@ -112,10 +111,6 @@ struct CacheDiskQuota final {
 };
 
 struct RuntimeResourcesConfig {
-  model::OptionalFeatures optionalFeatures{};
-  model::FfnLoadOptions ffnLoading;
-  // Records setup and serving dispatches in the FFN benchmark.
-  std::function<void(const metal::Command &)> submissionObserver;
   kv::Format kvFormat = kv::Format::Int8;
   ops::GdnStateFormat stateFormat = ops::GdnStateFormat::Float32;
   // Cached states keep stateFormat rather than codes (--cached-states exact).
@@ -428,7 +423,6 @@ private:
   // volume (DiskSpace) read on it.
   std::shared_ptr<model::SsdReaders> readers_;
   model::LoadedModel model_;
-  model::OptionalFeatures optionalFeatures_;
   RuntimeStartupTimings startupTimings_;
   ops::ExecutionPlans operators_;
   EngineMemoryPlan memoryPlan_;

@@ -1,7 +1,6 @@
 #include "ops/Sampling.hpp"
 
 #include "metal/abi/Sampling.h"
-#include "metal/abi/OptionalFeatures.h"
 #include "ops/BufferExtent.hpp"
 
 #include <algorithm>
@@ -136,10 +135,6 @@ void Sampling::rebuildPenaltyWords(std::span<uint32_t> words,
 
 // Counts stay far below the prompt bit: a request selects at most one token
 // per position of its context.
-uint64_t Sampling::fastWorkspaceBytes(uint32_t rows) {
-  return uint64_t{rows} * kTargetShards * 32 * sizeof(TopKCandidate);
-}
-
 void Sampling::countPenaltyTokens(std::span<uint32_t> words,
                                   std::span<const uint32_t> selected) {
   requireVocabulary(selected, words.size());
@@ -147,8 +142,8 @@ void Sampling::countPenaltyTokens(std::span<uint32_t> words,
     ++words[token];
 }
 
-Sampling::Sampling(uint32_t vocabulary, bool fastTopK)
-    : vocabulary_(vocabulary), maskWords_((vocabulary + 31) / 32), fastTopK_(fastTopK) {
+Sampling::Sampling(uint32_t vocabulary)
+    : vocabulary_(vocabulary), maskWords_((vocabulary + 31) / 32) {
   if (!vocabulary)
     throw std::invalid_argument("invalid sampling geometry");
 }
@@ -350,28 +345,13 @@ void Sampling::addSelection(metal::CommandGraph &graph, const TargetSamplingPara
               {most, lanes, 1}, {32, 1, 1});
   }
   if (sampledLanes) {
-    bool fast = fastTopK_ && buffers.fastTopK;
-    for (uint32_t lane = 0; fast && lane < lanes; ++lane)
-      if (params.flags[lane] & SPLASH_LANE_SAMPLES)
-        fast = params.top_k[lane] >= 1 && params.top_k[lane] <= 32 && params.min_p[lane] == 0.0F;
-    if (fast) {
-      requireBytes(buffers.fastTopK, fastWorkspaceBytes(static_cast<uint32_t>(rows.end)), "fast top-k");
-      ++fastSelections_;
-      graph.add("decode_sample_topk32_sharded",
-                {buffers.logits, buffers.constraintMasks, buffers.fastTopK, buffers.laneRows},
-                params, {most * kTargetShards, lanes, 1}, {256, 1, 1});
-      graph.add("decode_sample_topk32_merge", {buffers.fastTopK, buffers.vocabularyRows, buffers.laneRows},
-                params, {most, lanes, 1}, {1, 1, 1});
-    } else {
-      if (fastTopK_) ++fastFallbacks_;
-      graph.add("decode_sample_mass_sharded",
-                {buffers.logits, buffers.constraintMasks, buffers.partialMasses, buffers.laneRows}, params,
-                {most * kTargetShards, lanes, 1});
-      graph.add("decode_sample_vocabulary_search",
-                {buffers.logits, buffers.constraintMasks, buffers.partialMasses, buffers.vocabularyRows,
-                 buffers.laneRows},
-                params, {most, lanes, 1}, {kVocabularyThreads, 1, 1});
-    }
+    graph.add("decode_sample_mass_sharded",
+              {buffers.logits, buffers.constraintMasks, buffers.partialMasses, buffers.laneRows}, params,
+              {most * kTargetShards, lanes, 1});
+    graph.add("decode_sample_vocabulary_search",
+              {buffers.logits, buffers.constraintMasks, buffers.partialMasses, buffers.vocabularyRows,
+               buffers.laneRows},
+              params, {most, lanes, 1}, {kVocabularyThreads, 1, 1});
     graph.add("decode_sample_vocabulary_draw",
               {buffers.logits, buffers.constraintMasks, buffers.vocabularyRows, buffers.uniforms,
                buffers.outputTokens, buffers.vocabularyRanges, buffers.vocabularyArrivals, buffers.laneRows,

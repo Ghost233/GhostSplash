@@ -19,7 +19,7 @@ namespace splash::ops {
 std::optional<ActivationPrecision> parseActivationPrecision(std::string_view value) {
   if (value == "auto") return ActivationPrecision::Auto;
   if (value == "bf16") return ActivationPrecision::Bf16;
-  if (value == "q4h") return ActivationPrecision::Query4;
+  if (value == "int8") return ActivationPrecision::Int8;
   return std::nullopt;
 }
 
@@ -27,22 +27,18 @@ ExecutionPlans::ExecutionPlans(const DeviceCapabilities &device, Int8Activations
     : ExecutionPlans(device, int8Activations == Int8Activations::On
                                  ? ActivationPrecision::Auto : ActivationPrecision::Bf16) {}
 
-ExecutionPlans::ExecutionPlans(const DeviceCapabilities &device, Int8Activations int8Activations, bool q4hQueries)
-    : taken_(std::make_shared<Int8PathsTaken>()), linear_(device, int8Activations, StepKind::Prefill, taken_),
-      decodeLinear_(device, int8Activations, StepKind::Decode, taken_),
-      draftLinear_(device, Int8Activations::Off, StepKind::Prefill),
-      draftDecodeLinear_(device, Int8Activations::Off, StepKind::Decode), q4hQueries_(q4hQueries) {
-  if (q4hQueries_ && device.appleGpuFamily < 10)
-    throw std::invalid_argument("--activations q4h requires an Apple10 or newer GPU");
-}
-
 ExecutionPlans::ExecutionPlans(const DeviceCapabilities &device, ActivationPrecision activations)
-    : ExecutionPlans(device, activations == ActivationPrecision::Auto ? Int8Activations::On : Int8Activations::Off,
-                     activations == ActivationPrecision::Query4) {}
+    : taken_(std::make_shared<Int8PathsTaken>()),
+      linear_(device, activations == ActivationPrecision::Auto || activations == ActivationPrecision::Int8
+                          ? Int8Activations::On : Int8Activations::Off, StepKind::Prefill, taken_, activations),
+      decodeLinear_(device, linear_.int8Activations(), StepKind::Decode, taken_, activations),
+      draftLinear_(device, Int8Activations::Off, StepKind::Prefill),
+      draftDecodeLinear_(device, Int8Activations::Off, StepKind::Decode) {}
 
 std::string ExecutionPlans::activationsDescription(kv::Layout layout, uint32_t queryHeads, uint32_t contextTokens,
                                                    std::span<const AttentionVariant> paged,
                                                    std::span<const RelativeAttentionVariant> relative) const {
+  if (activationPrecision() == ActivationPrecision::Int8) return "int8 projection inputs";
   if (linear_.int8Activations() == Int8Activations::Off) return "bf16";
   // Whether a chunk of 8 or 64 rows at the end of the context scores INT8
   // queries in the attention the target runs: the plan names its split
@@ -242,8 +238,10 @@ std::vector<uint32_t> ExecutionPlans::betweenRowClasses(bool trellis) const {
 AttentionPlan ExecutionPlans::attention(std::span<const kv::ChunkedPrefillParams> sequences, uint32_t queryHeads,
                                         kv::Layout layout, AttentionWorkspace capacity, StepKind step,
                                         AttentionVariant variant, uint32_t tileRows) const {
-  return PagedAttention::plan(sequences, queryHeads, layout, calibration().attention, linear_.int8Activations(),
-                              capacity, step, variant, tileRows, q4hQueries_);
+  const auto queries =
+      activationPrecision() == ActivationPrecision::Auto ? linear_.int8Activations() : Int8Activations::Off;
+  return PagedAttention::plan(sequences, queryHeads, layout, calibration().attention, queries, capacity, step,
+                              variant, tileRows);
 }
 
 // The draft's ring attention splits each (lane, KV head) four ways, 1.7.4's
@@ -278,7 +276,9 @@ MessageGatePlan ExecutionPlans::messageGate(uint32_t formatId, uint32_t gates, u
 }
 
 MoePlan ExecutionPlans::moe(MoeShape shape, uint32_t routerFormat, uint32_t rows, StepKind step) const {
-  const MoeConfig config = selectMoe(calibration(), linear_.int8Activations(), step, shape, routerFormat, rows);
+  const auto precision = activationPrecision();
+  MoeConfig config = selectMoe(calibration(), linear_.int8Activations(), step, shape, routerFormat, rows);
+  if (explicitQuantizedActivations(precision)) config.activations = precision;
   if (config.int8Passes) Int8PathsTaken::mark(taken_->prefillTile);
   return MoE::plan(shape, rows, config);
 }

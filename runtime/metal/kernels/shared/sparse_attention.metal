@@ -219,6 +219,7 @@ SPARSE_SPLITS(q8, _kv2_g8_vt, 2, 8, 256, int8_t)
 SPARSE_SPLITS(bf16, _kv2_g8_vt, 2, 8, 256, bfloat)
 // Ghost's Q4H pages on the twelve-query group two-KV-head geometry.
 SPARSE_SPLITS(q4h, _kv2_g12_vt, 2, 12, 256, uchar)
+SPARSE_SPLITS(q4h, _kv2_g8_vt, 2, 8, 256, uchar)
 // NVFP4, the KV format Qwen4-35B-A3B was trained with (kv_nvfp4.h), its
 // alone.
 SPARSE_SPLITS(nvfp4, _kv2_g8_vt, 2, 8, 256, SplashKvNvfp4)
@@ -293,5 +294,6 @@ SPARSE_SPLITS(nvfp4, _kv2_g8_vt, 2, 8, 256, SplashKvNvfp4)
 SPARSE_REDUCE(attention_sparse_reduce_kv2_g12_vt, 2, 12, 256, false)
 SPARSE_REDUCE(attention_sparse_reduce_kv2_g8_vt, 2, 8, 256, false)
 SPARSE_REDUCE(attention_q4h_sparse_reduce_kv2_g12_vt, 2, 12, 256, true)
+SPARSE_REDUCE(attention_q4h_sparse_reduce_kv2_g8_vt, 2, 8, 256, true)
 #undef SPARSE_REDUCE
 #undef SPARSE_REDUCE_KERNEL

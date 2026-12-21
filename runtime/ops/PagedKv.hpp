@@ -23,20 +23,13 @@ namespace splash::kv {
 // numeric value is never stored: caches, status and logs name it (FormatFacts);
 // a set of formats holds it as a bit alone (formatBit).
 enum class Format : uint32_t {
-  Int8 = 1, BFloat16 = 2, Nvfp4 = 3, Int4Hadamard = 4, Q4_0Hadamard = 5, Q4_0Unrotated = 6
+  Int8 = 1, BFloat16 = 2, Nvfp4 = 3, Int4Hadamard = 4
 };
 
-// The GGML q4_0 formats: blocks of 32 values with their half scale inline and
-// the low and high halves of 16 nibbles, rotated (q4_0) or not. Not q4h's
-// adjacent nibbles and per-(KV head, token) FP32 scale.
-[[nodiscard]] constexpr bool isQ4_0(Format format) noexcept {
-  return format == Format::Q4_0Hadamard || format == Format::Q4_0Unrotated;
-}
-
 // The formats whose keys and values a Hadamard rotation precedes (kv_codec.h):
-// q4h's H256 Q/K and H64 V blocks, and q4_0's H256 Q/K.
+// q4h's H256 Q/K and H64 V blocks.
 [[nodiscard]] constexpr bool usesHadamard(Format format) noexcept {
-  return format == Format::Int4Hadamard || format == Format::Q4_0Hadamard;
+  return format == Format::Int4Hadamard;
 }
 
 // What a format is, its row of kFormatFacts: the name its options, status
@@ -45,9 +38,7 @@ enum class Format : uint32_t {
 // (KV head, token) of each tensor (tokenScaleBytes) or one byte per
 // scaleBlock dimensions of it, or none; whether it stores values token-major
 // alone; the quantization and scale type /status reports and the storage its
-// cache identity names, with values token-major and dimension-major; and, for
-// a format that stores whole blocks of values with their scales inline
-// (Q4_0's 18-byte blocks), the block's values and its bytes.
+// cache identity names, with values token-major and dimension-major.
 // Every format fact is read here, never by comparing formats, so that a
 // format is a row (the kernels' side: kv_paging.h SplashKvFormat).
 //
@@ -75,8 +66,6 @@ struct FormatFacts final {
   std::string_view scaleType;
   std::string_view storageTokenMajor;
   std::string_view storageDimensionMajor;
-  uint32_t blockValues = 0;
-  uint32_t blockBytes = 0;
 };
 inline constexpr std::array kFormatFacts{
     FormatFacts{Format::Int8, "int8", "q8", 8, sizeof(float), 0, false, "symmetric_int8", "float32",
@@ -86,18 +75,12 @@ inline constexpr std::array kFormatFacts{
                 "bf16_k_token_major_v_dimension_major"},
     FormatFacts{Format::Nvfp4, "nvfp4", "nvfp4", 4, 0, 16, true, "e2m1_block16", "float8_e4m3",
                 "e2m1_e4m3_scale_per_16_k_token_major_v_token_major", ""},
-    // Q4H and Q4_0 store keys and values token-major whatever a layout's
-    // valuesTokenMajor says: their kernels ignore it (kv_codec.h), so both of
+    // Q4H stores keys and values token-major whatever a layout's
+    // valuesTokenMajor says: its kernels ignore it (kv_codec.h), so both of
     // storageFormatName's orders name the same bytes.
     FormatFacts{Format::Int4Hadamard, "q4h", "q4h", 4, sizeof(float), 0, false, "symmetric_int4_hadamard", "float32",
                 "q4h_v1_symmetric_int4_f32_scale_per_token_head_kv_token_major_hqk256_hv64",
                 "q4h_v1_symmetric_int4_f32_scale_per_token_head_kv_token_major_hqk256_hv64"},
-    FormatFacts{Format::Q4_0Hadamard, "q4_0", "q4_0", 4, 0, 32, false, "ggml_q4_0", "float16_group32",
-                "ggml_q4_0_v1_block32_inline_f16_kv_token_major_hqk256_hv64",
-                "ggml_q4_0_v1_block32_inline_f16_kv_token_major_hqk256_hv64", 32, 18},
-    FormatFacts{Format::Q4_0Unrotated, "q4_0_unrotated", "q4_0", 4, 0, 32, false, "ggml_q4_0", "float16_group32",
-                "ggml_q4_0_v1_block32_inline_f16_kv_token_major_no_rotation",
-                "ggml_q4_0_v1_block32_inline_f16_kv_token_major_no_rotation", 32, 18},
 };
 
 // A format's facts; nullptr for a value that names none.
@@ -278,11 +261,10 @@ enum class Reads : uint8_t { EveryPage, SelectedBlocks };
 // dimension-major values.
 [[nodiscard]] constexpr bool valuesTokenMajorFor(Reads reads) noexcept { return reads == Reads::SelectedBlocks; }
 
-// Physical KV geometry: Page32, in one of the formats (FormatFacts): BF16, or
+// Physical KV geometry: Page32, in one of the formats (FormatFacts): BF16,
 // per-(token, head) symmetric integers, q4h's signed adjacent nibbles and
-// token-major K/V after H256/H64 (an experimental per-head quantizer, not GGML
-// q4_0), NVFP4's 16-value E2M1 blocks, or the Q4_0 variants' standard inline
-// half-scale/16-byte-payload blocks. Layer and head counts vary by target.
+// token-major K/V after H256/H64, or NVFP4's 16-value E2M1 blocks. Layer and
+// head counts vary by target.
 struct Layout final {
   uint32_t attentionLayers = 0;
   uint32_t kvHeads = 0;
@@ -313,10 +295,9 @@ struct Layout final {
   // block's one page, so a windowed layout has none.
   [[nodiscard]] constexpr bool valid() const noexcept {
     return attentionLayers && kvHeads && headDimension && validFormat(format) &&
-           ((!usesHadamard(format) && !isQ4_0(format)) || headDimension == SPLASH_KV_KEY_ROTATION_BLOCK) &&
+           (!usesHadamard(format) || headDimension == SPLASH_KV_KEY_ROTATION_BLOCK) &&
            (!formatFacts(format)->tokenMajorValuesOnly || valuesTokenMajor) &&
            (!formatFacts(format)->scaleBlock || headDimension % formatFacts(format)->scaleBlock == 0) &&
-           (!formatFacts(format)->blockValues || headDimension % formatFacts(format)->blockValues == 0) &&
            !windowTokens == !windowedLayers &&
            (attentionLayers >= 64 || !(windowedLayers >> attentionLayers)) &&
            static_cast<uint32_t>(std::popcount(windowedLayers)) < attentionLayers &&
@@ -384,23 +365,18 @@ struct Layout final {
     return uint64_t{kPageTokens} * kvHeads * headDimension;
   }
   [[nodiscard]] constexpr uint64_t scalesPerTensorLayerPage() const noexcept {
-    // Q4_0's scales are inline in its 18-byte blocks, not a region of their own.
-    const FormatFacts *facts = formatFacts(format);
-    return facts && !facts->blockBytes && elementsPerScale() ? elementsPerLayerPage() / elementsPerScale() : 0;
+    return elementsPerScale() ? elementsPerLayerPage() / elementsPerScale() : 0;
   }
   // A (KV head, token)'s bytes of keys or values, and of their scales.
   [[nodiscard]] constexpr uint32_t dataBytesPerTokenHead() const noexcept {
     const FormatFacts *facts = formatFacts(format);
-    if (!facts) return 0;
-    return facts->blockBytes ? headDimension / facts->blockValues * facts->blockBytes
-                             : headDimension * facts->dataBits / 8;
+    return facts ? headDimension * facts->dataBits / 8 : 0;
   }
   [[nodiscard]] constexpr uint32_t scaleBytesPerTokenHead() const noexcept {
     const FormatFacts *facts = formatFacts(format);
-    return !facts || facts->blockBytes ? 0
-           : facts->tokenScaleBytes    ? facts->tokenScaleBytes
-           : facts->scaleBlock         ? headDimension / facts->scaleBlock
-                                       : 0;
+    return !facts ? 0 : facts->tokenScaleBytes ? facts->tokenScaleBytes
+                    : facts->scaleBlock        ? headDimension / facts->scaleBlock
+                                               : 0;
   }
   // Keys and values share one data and one scale geometry per layer page.
   [[nodiscard]] constexpr uint64_t dataBytesPerLayerPage() const noexcept {
@@ -436,9 +412,7 @@ struct Layout final {
   // (SPLASH_ATTENTION_LOCATION_BLOCK_BITS), so that a block read back sits at
   // its own place in a page of the hot block cache.
   [[nodiscard]] constexpr bool spillable() const noexcept {
-    // Q4_0's pages have no sparse kernel to read a spilled block
-    // (sparse_attention.metal), so they stay in memory.
-    return validFormat(format) && !isQ4_0(format) &&
+    return validFormat(format) &&
            reads == Reads::SelectedBlocks && indexDimension && valuesTokenMajor &&
            kPageTokens == SPLASH_ATTENTION_BLOCK_TOKENS << SPLASH_ATTENTION_LOCATION_BLOCK_BITS;
   }
