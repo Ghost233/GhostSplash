@@ -811,6 +811,11 @@ void testColdPublishesReplayStateAndRebuildsALostOne() {
           "KV-only replay was reported as a state hit");
 
   engine.submit(request(3, prompt));
+  h.runUntil([&] { return events.starts.size() == 3; }, "cached request did not start");
+  const auto active = engine.snapshot().activeRequests;
+  require(active.size() == 1 && active.front().id == 3 &&
+              active.front().cachedPromptTokens == 64 && active.front().promptProcessed == 64,
+          "live request did not expose its restored prompt prefix");
   h.runUntilIdle();
   require(executor.restored == 64 && executor.prefillRows == 131,
           "cache hit did not replay exactly one real input token");

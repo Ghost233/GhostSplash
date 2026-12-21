@@ -161,6 +161,7 @@ struct ActiveRequestSnapshot final {
   RequestPriority scheduledPriority = RequestPriority::Normal;
   uint32_t promptTokens = 0;
   uint32_t promptProcessed = 0;
+  std::optional<uint32_t> cachedPromptTokens;
   uint32_t generatedTokens = 0;
   uint32_t maxNewTokens = 0;
   KvMode kvMode = KvMode::Resident;
@@ -478,6 +479,8 @@ private:
     uint64_t admission = 0;
     std::optional<uint32_t> lane;
     uint32_t promptTokens = 0;
+    // The prefix reused at initial admission, even if the request later replays.
+    std::optional<uint32_t> cachedPromptTokens;
     uint32_t reportedPromptTokens = 0;
     uint32_t replayTokens = 0;
     uint32_t replayCountEnd = 0;  // the deepest completedTokens at any suspension; replay rows below it count

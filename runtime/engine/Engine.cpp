@@ -733,6 +733,7 @@ EngineSnapshot Engine::snapshot() const {
          .promptTokens = active.promptTokens,
          .promptProcessed =
              std::min(scheduler_.promptProcessed(id), active.promptTokens),
+         .cachedPromptTokens = active.cachedPromptTokens,
          .generatedTokens = generatedTokens(active),
          .maxNewTokens = active.request.maxNewTokens,
          .kvMode = active.kvMode});
@@ -1334,6 +1335,7 @@ void Engine::completeAdmission(Request &active, CacheLookup &lookup,
     ++counters_.resourceResumptions;
     return;
   }
+  active.cachedPromptTokens = resumeBoundary;
   scheduler_.resourcesReady(active.request.id, resumeBoundary);
   cache_.recordLookup(lookup);
   // A state no RAM holds is the SSD cache's copy (Cache::recordLookup).

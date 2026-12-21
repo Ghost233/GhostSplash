@@ -75,6 +75,23 @@ std::string statusOf(const EngineMemoryPlan &memoryPlan, const StatusSample &sam
       {.plan = memoryPlan, .cacheIdentity = identity, .warmup = warmup, .memoryAudit = memoryAudit}, sample);
 }
 
+void testActivePromptCacheStatus() {
+  StatusSample sample;
+  sample.engine.activeRequests = {
+      {.id = 1, .phase = engine::Phase::Prefill, .promptTokens = 100,
+       .promptProcessed = 60, .cachedPromptTokens = 50},
+      {.id = 2, .phase = engine::Phase::Decode, .promptTokens = 100,
+       .promptProcessed = 100, .cachedPromptTokens = 0},
+      {.id = 3, .phase = engine::Phase::Queued, .promptTokens = 100},
+  };
+  const std::string json = statusOf(plan(), sample);
+  const size_t hit = json.find(R"("cached_prompt_tokens":50)");
+  const size_t miss = json.find(R"("cached_prompt_tokens":0)");
+  require(hit != std::string::npos && miss != std::string::npos && hit < miss &&
+              json.find(R"("cached_prompt_tokens")", miss + 1) == std::string::npos,
+          "active requests must report both known cache counts and omit pending counts");
+}
+
 // What one status document is written from: what the start fixed, and a
 // sample.
 struct StatusInputs {
@@ -1183,6 +1200,7 @@ int main(int argc, char **argv) {
   try {
     testCleanRuntimeStatus(argv[1]);
     testStatusVariants(argv[2]);
+    testActivePromptCacheStatus();
     testCurrentReadinessAndSimultaneousPeak();
     testWarmupStepsReportMeasurementTruth();
     testMemoryPressureTelemetry();

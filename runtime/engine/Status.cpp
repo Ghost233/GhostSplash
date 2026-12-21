@@ -736,6 +736,8 @@ void writeActiveRequests(json::Writer &w, const engine::EngineSnapshot &core, bo
             .field("prompt_processed", request.promptProcessed)
             .field("generated_tokens", request.generatedTokens)
             .field("max_new_tokens", request.maxNewTokens);
+        if (request.cachedPromptTokens)
+          w.field("cached_prompt_tokens", *request.cachedPromptTokens);
         if (kvModes)
           w.field("kv_mode", request.kvMode == engine::KvMode::Spill ? "spill" : "resident");
         w.field("age_ms", request.ageMilliseconds);
