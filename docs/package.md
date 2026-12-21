@@ -1,5 +1,17 @@
 # Package
 
+## GhostSplash GitHub releases
+
+GhostSplash starts its own release series at `10.0.0`. Set the release
+version in the root `VERSION` file, commit it with the release changes,
+and push an annotated tag whose name matches `VERSION`. The `GhostSplash
+release` workflow builds the macOS arm64 runtime on GitHub Actions, verifies
+its SHA-256, and publishes the archive and checksum on GitHub Releases. The
+[deploy-release skill](../.agents/skills/deploy-release/SKILL.md) covers
+launching and verifying the release.
+
+## Upstream Splash packaging
+
 Release archives contain no Hugging Face credentials.
 Users accessing private models supply their own `HF_TOKEN` or Hugging Face login.
 
@@ -294,6 +306,9 @@ release is the latest, and cannot while it carries no appcast. A release
 candidate, `x.y.z-rc.N`, is a prerelease, never the latest.
 
 ### Releases
+
+Choose the next stable version by adding 1 to patch and carrying left in base 10.
+Minor and patch each keep one digit, as in `0.4.9 → 0.5.0` and `0.9.9 → 1.0.0`.
 
 A release is made from its annotated tag, on the Mac that holds the Developer
 ID and the release key, and published by hand, once `make package` and
