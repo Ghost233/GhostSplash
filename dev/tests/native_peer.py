@@ -28,7 +28,7 @@ def request_frame(**overrides) -> wire.RequestFrame:
         absolute_deadline_unix_micros=1,
         remaining_deadline_micros=1,
         logical_max_output_tokens=1,
-        prompt_tokens=(1,),
+        prompt_tokens=array.array("I", (1,)),
         sampling=wire.SamplingParameters(),
         seed=0,
         constraint=wire.ConstraintMode.NONE,
@@ -182,6 +182,13 @@ def _words(payload: bytes, offset: int, count: int) -> tuple[int, ...]:
     return struct.unpack_from(f"<{count}I", payload, offset)
 
 
+# The request flag whose frame ends with its spans' frame counts
+# (server/protocol.py _SPAN_FRAMES); a span of two frames is a video's group,
+# pooled 2x2 by the one tower that takes them, Muse Glimmer's.
+_SPAN_FRAMES = 1 << 9
+_VIDEO_POOL = 2
+
+
 def _decode_request(payload: bytes, patch: int) -> wire.RequestFrame:
     (
         request_id,
@@ -206,7 +213,7 @@ def _decode_request(payload: bytes, patch: int) -> wire.RequestFrame:
         thinking_start_count,
     ) = _REQUEST.unpack_from(payload)
     offset = _REQUEST.size
-    prompt = _words(payload, offset, prompt_count)
+    prompt = array.array("I", payload[offset : offset + 4 * prompt_count])
     offset += 4 * prompt_count
     spans = []
     for index in range(span_count):
@@ -241,6 +248,18 @@ def _decode_request(payload: bytes, patch: int) -> wire.RequestFrame:
     offset += 4 * thinking_end_count
     thinking_start = _words(payload, offset, thinking_start_count)
     offset += 4 * thinking_start_count
+    if flags & _SPAN_FRAMES:
+        counts = _words(
+            payload,
+            offset,
+            span_count,
+        )
+        spans = tuple(
+            replace(span, frames=count, pool=_VIDEO_POOL if count > 1 else 1)
+            for span, count in zip(spans, counts, strict=True)
+        )
+        flags &= ~_SPAN_FRAMES
+        offset += 4 * span_count
     readouts = ()
     if flags & wire.RequestFlag.INLINE_READOUTS:
         readouts = _words(payload, offset, (len(payload) - offset) // 4)

@@ -18,8 +18,8 @@
 // pins the bytes both sides agree on.
 namespace splash::protocol {
 
-// Version 21 combines on-demand image pixels with Ghost inline readouts.
-inline constexpr uint16_t kProtocolVersion = 21;
+// Version 22 adds upstream video and thinking headers to the Ghost protocol.
+inline constexpr uint16_t kProtocolVersion = 22;
 // A frame is its header, the magic "SPLH", the u16 protocol version, the
 // u16 FrameType and the u64 payload length, then the payload.
 inline constexpr size_t kFrameHeaderBytes = 16;
@@ -120,6 +120,9 @@ struct ProtocolLimits {
   uint32_t maxMaskWords = 1U << 20;
   uint32_t maxImageSpans = 1024; // server/protocol.py's MAX_IMAGE_SPANS; checked, sizes nothing
   uint32_t imagePatchPixels = ops::kImagePatchPixels; // the side of a grid's patch (ImageSpan)
+  // The pool of a span of two frames, a video's group (ImageSpan::pool), the
+  // served tower's (ModelCapabilities::videoPool); 0 refuses such spans.
+  uint32_t videoPool = 0;
 };
 
 [[nodiscard]] std::optional<ProtocolIssue>
@@ -147,9 +150,13 @@ validateLimits(const ProtocolLimits &limits);
 //  118 u32 thinking start token count, zero without a self-opening budget
 // then the prompt tokens, the 40-byte image spans (u32 offset, tokens, grid
 // height and width in patches, content height and width in pixels, u64 digest
-// low and high halves), score tokens, thinking end tokens, thinking start
-// tokens and, with kInlineReadoutsFlag, 1 to 64 ordered u32 readout positions.
-// Pixels are requested separately (PixelsRequestEvent and ImagePixelsFrame).
+// low and high halves), the score tokens, the thinking end tokens, the
+// thinking start tokens and, with kSpanFramesFlag, a u32 frame count for each
+// image span (ImageSpan::frames; without it, each span holds one frame). A
+// request carries no pixels: the engine asks for the pixels of the images its
+// start encodes (PixelsRequestEvent), which the client sends one image a
+// frame (ImagePixelsFrame), a video group's two frames in one.
+// With kInlineReadoutsFlag, 1 to 64 ordered u32 readout positions follow.
 inline constexpr uint64_t kRequestFixedBytes = 122;
 inline constexpr uint32_t kMaximumReadouts = model::ExecutionLimits::maximumScoreReadouts;
 inline constexpr uint32_t kNoThinkingBudget = 0xFFFFFFFFU;
@@ -158,12 +165,19 @@ inline constexpr uint32_t kNoThinkingBudget = 0xFFFFFFFFU;
 // kMaximumThinkingStartTokens.
 inline constexpr uint32_t kMaximumThinkingEndTokens = 64;
 inline constexpr uint32_t kMaximumThinkingStartTokens = 8;
+// A spent header budget's rows exclude its recipient after the header's
+// tokens before it, the start less its recipient and close: the most a start
+// holds fits the sampling kernel's context (SPLASH_EXCLUSION_CONTEXT_TOKENS,
+// ops::SamplingPolicy::excludedAfter), or a request would throw as it ran.
+static_assert(kMaximumThinkingStartTokens - 2 <= SPLASH_EXCLUSION_CONTEXT_TOKENS);
 
-// The request flags word holds the RequestFlag bits and this one, which asks
-// for PromptProgressEvents while the prompt prefills.
+// The request flags word holds the RequestFlag bits and these two: one asks
+// for PromptProgressEvents while the prompt prefills. The others mark
+// the image span frame counts and inline readout positions.
 inline constexpr uint32_t kReturnProgressFlag = 1U << 1;
 inline constexpr uint32_t kInlineReadoutsFlag = 1U << 5;
-static_assert(!((kReturnProgressFlag | kInlineReadoutsFlag) & kRequestFlagBits));
+inline constexpr uint32_t kSpanFramesFlag = 1U << 9;
+static_assert(!((kReturnProgressFlag | kInlineReadoutsFlag | kSpanFramesFlag) & kRequestFlagBits));
 
 struct RequestFrame {
   uint64_t requestId = 0;
@@ -295,8 +309,8 @@ struct GpuShareFrame {
 };
 
 // The prepared uint8 RGB pixels of the image of a request's span, its grid's
-// patches of imagePatchPixels a side (ImageSpan::pixelBytes), which the engine
-// asked for (PixelsRequestEvent).
+// patches of imagePatchPixels a side (ImageSpan::pixelBytes), each of its
+// frames' back to back, which the engine asked for (PixelsRequestEvent).
 struct ImagePixelsFrame {
   uint64_t requestId = 0;
   uint32_t span = 0;

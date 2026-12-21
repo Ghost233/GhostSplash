@@ -240,8 +240,9 @@ void dflash2MappingCheck(metal::MetalBackend &backend) {
     const std::array lanes{DraftTreeLane{.anchor = anchor, .depth = SPLASH_TARGET_VERIFY_ROWS - 1,
                                          .temperature = temperature, .noise = 4731}};
     metal::CommandGraph graph;
-    selector.add(graph, full, {predecessor, successor}, {}, lanes);
-    selector.add(graph, compact, {predecessor, successor}, {}, lanes);
+    const DraftCodebooks codebooks{predecessor, successor};
+    selector.add(graph, full, codebooks, DraftLogits::of({}, Vocabulary, Vocabulary, 1), lanes, 2);
+    selector.add(graph, compact, codebooks, DraftLogits::of({}, Capacity, Capacity, 1), lanes, 2);
     static_cast<void>(backend.submitCommandAsync(graph.dispatches()).wait());
     const uint32_t rows = *static_cast<const uint32_t *>(full.treeSizes.contents());
     require(rows > 1 && rows == *static_cast<const uint32_t *>(compact.treeSizes.contents()),

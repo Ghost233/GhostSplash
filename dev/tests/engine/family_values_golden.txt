@@ -14,15 +14,6 @@
 #     the smallest and largest extent, in pages;
 #   kv <format> extent-pages: the extent of a pool of so many pages
 #     (kv::Layout::extentPagesFor);
-#   state <format>: a GDN cell's, a lane's and a cached state's bytes
-#     (model::CompositeStateLayout);
-#   namespace <kv format> <state format>: the persistent cache's directory
-#     (engine::persistentCacheNamespace) for manifests of 'a' and 'b' digits.
-#
-# A facts line that changes for an existing family changes the options the
-# app offers and passes for its models, or the context it suggests; any other
-# line that changes moves its memory plan, or empties its users' persistent
-# caches. Either change must be one on purpose. A new family adds its lines.
 family Qwen3.8-27B
 facts experts 0 recurrent-state 1 ple-table 0 sparse-kv 0 dense-ffn 1 context 262144..1010000 activations auto
 kv layers 16 heads 4 dimension 256 index 0
@@ -36,18 +27,18 @@ kv q4_0 page 589824 index-page 0 alignment 32 extents 128..320
 kv q4_0 extent-pages 1:0 31:0 32:0 63:0 64:0 127:0 128:128 129:128 255:224 256:128 257:128 511:160 512:128 1000:192 4095:224 4096:128 10000:192 65535:192 65536:128 100000:160 262144:128 1000000:160
 kv q4_0_unrotated page 589824 index-page 0 alignment 32 extents 128..320
 kv q4_0_unrotated extent-pages 1:0 31:0 32:0 63:0 64:0 127:0 128:128 129:128 255:224 256:128 257:128 511:160 512:128 1000:192 4095:224 4096:128 10000:192 65535:192 65536:128 100000:160 262144:128 1000000:160
-state fp32 cell 154140672 lane 356122624 cached 49152000
-namespace int8 fp32 88a6a28cadb13dc02b99998aa48baa72
-namespace bf16 fp32 388751d686c33e434f9cd43e8b0a1db4
-namespace q4h fp32 931130e1c903d90e782060155970c1a4
-namespace q4_0 fp32 87ce0ca7c306eb1180a11b8a5bf66c36
-namespace q4_0_unrotated fp32 e61fea31145c5b3223ed786ae7b81653
-state bf16 cell 78643200 lane 205127680 cached 49152000
-namespace int8 bf16 88a6a28cadb13dc02b99998aa48baa72
-namespace bf16 bf16 388751d686c33e434f9cd43e8b0a1db4
-namespace q4h bf16 931130e1c903d90e782060155970c1a4
-namespace q4_0 bf16 87ce0ca7c306eb1180a11b8a5bf66c36
-namespace q4_0_unrotated bf16 e61fea31145c5b3223ed786ae7b81653
+state fp32 cell 154140672 lane 413204480 cached 49152000
+namespace int8 fp32 0b4ff9eaa3b883eed2a98ac9a4fc5b93
+namespace bf16 fp32 cfa99952435dcfa6f194ca0eba40b2b9
+namespace q4h fp32 3fdbcb000d98f80abe30985d7498eaf1
+namespace q4_0 fp32 e40ddb314edf8cf551285fe966df30b4
+namespace q4_0_unrotated fp32 a48fe039b31b2d91004ee7bf277caca3
+state bf16 cell 78643200 lane 262209536 cached 49152000
+namespace int8 bf16 0b4ff9eaa3b883eed2a98ac9a4fc5b93
+namespace bf16 bf16 cfa99952435dcfa6f194ca0eba40b2b9
+namespace q4h bf16 3fdbcb000d98f80abe30985d7498eaf1
+namespace q4_0 bf16 e40ddb314edf8cf551285fe966df30b4
+namespace q4_0_unrotated bf16 a48fe039b31b2d91004ee7bf277caca3
 family Qwen3.6-35B-A3B
 facts experts 1 recurrent-state 1 ple-table 0 sparse-kv 0 dense-ffn 0 context 262144..1010000 activations auto
 kv layers 10 heads 2 dimension 256 index 0
@@ -61,18 +52,18 @@ kv q4_0 page 184320 index-page 0 alignment 64 extents 384..1088
 kv q4_0 extent-pages 1:0 31:0 32:0 63:0 64:0 127:0 128:0 129:0 255:0 256:0 257:0 511:448 512:512 1000:960 4095:576 4096:512 10000:832 65535:704 65536:512 100000:704 262144:512 1000000:576
 kv q4_0_unrotated page 184320 index-page 0 alignment 64 extents 384..1088
 kv q4_0_unrotated extent-pages 1:0 31:0 32:0 63:0 64:0 127:0 128:0 129:0 255:0 256:0 257:0 511:448 512:512 1000:960 4095:576 4096:512 10000:832 65535:704 65536:512 100000:704 262144:512 1000000:576
-state fp32 cell 64389120 lane 181469184 cached 20545536
-namespace int8 fp32 172b16eb34bc547c3cdc2ed4141436b5
-namespace bf16 fp32 45c2b31282273f34938991d2731baca4
-namespace q4h fp32 db8779dbb9544ac8c13e1bba7107f06c
-namespace q4_0 fp32 a1523a5ecb93fad24f18958d126caf76
-namespace q4_0_unrotated fp32 5157172b7e912e0d4328445adfa4ee40
-state bf16 cell 32931840 lane 118554624 cached 20545536
-namespace int8 bf16 172b16eb34bc547c3cdc2ed4141436b5
-namespace bf16 bf16 45c2b31282273f34938991d2731baca4
-namespace q4h bf16 db8779dbb9544ac8c13e1bba7107f06c
-namespace q4_0 bf16 a1523a5ecb93fad24f18958d126caf76
-namespace q4_0_unrotated bf16 5157172b7e912e0d4328445adfa4ee40
+state fp32 cell 64389120 lane 209190912 cached 20545536
+namespace int8 fp32 fbe4f34bb91b819b2f9463cccd734e0e
+namespace bf16 fp32 fdaf74fdfd5ad9f660a88779c169b5fa
+namespace q4h fp32 1ab20b0b277b9f79acfed39661a02ea5
+namespace q4_0 fp32 59e855746ac70e15452a008ca38e1e75
+namespace q4_0_unrotated fp32 580e0449fcbc769cc96d8346a5ac690b
+state bf16 cell 32931840 lane 146276352 cached 20545536
+namespace int8 bf16 fbe4f34bb91b819b2f9463cccd734e0e
+namespace bf16 bf16 fdaf74fdfd5ad9f660a88779c169b5fa
+namespace q4h bf16 1ab20b0b277b9f79acfed39661a02ea5
+namespace q4_0 bf16 59e855746ac70e15452a008ca38e1e75
+namespace q4_0_unrotated bf16 580e0449fcbc769cc96d8346a5ac690b
 family Qwen3.5-122B-A10B
 facts experts 1 recurrent-state 1 ple-table 0 sparse-kv 0 dense-ffn 0 context 262144..1010000 activations auto
 kv layers 12 heads 2 dimension 256 index 0
@@ -86,18 +77,18 @@ kv q4_0 page 221184 index-page 0 alignment 64 extents 320..896
 kv q4_0 extent-pages 1:0 31:0 32:0 63:0 64:0 127:0 128:0 129:0 255:0 256:0 257:0 511:448 512:512 1000:320 4095:576 4096:512 10000:384 65535:704 65536:512 100000:704 262144:512 1000000:320
 kv q4_0_unrotated page 221184 index-page 0 alignment 64 extents 320..896
 kv q4_0_unrotated extent-pages 1:0 31:0 32:0 63:0 64:0 127:0 128:0 129:0 255:0 256:0 257:0 511:448 512:512 1000:320 4095:576 4096:512 10000:384 65535:704 65536:512 100000:704 262144:512 1000000:320
-state fp32 cell 153944064 lane 361758720 cached 46596096
-namespace int8 fp32 e0bf8906e58735563c7b5d2c6e9d18e3
-namespace bf16 fp32 094abc11c2b910b0ff50a15b2953dea0
-namespace q4h fp32 6797840df211421f76855ad3cd92360e
-namespace q4_0 fp32 169cd66368c312ab59a5e60340c31ee5
-namespace q4_0_unrotated fp32 82b40deded8e83c8df727e287eb6510a
-state bf16 cell 78446592 lane 210763776 cached 46596096
-namespace int8 bf16 e0bf8906e58735563c7b5d2c6e9d18e3
-namespace bf16 bf16 094abc11c2b910b0ff50a15b2953dea0
-namespace q4h bf16 6797840df211421f76855ad3cd92360e
-namespace q4_0 bf16 169cd66368c312ab59a5e60340c31ee5
-namespace q4_0_unrotated bf16 82b40deded8e83c8df727e287eb6510a
+state fp32 cell 153944064 lane 414121984 cached 46596096
+namespace int8 fp32 3df459ebce46830382c49045f512b495
+namespace bf16 fp32 6a860f242ae7326cb9848f6a4d765bd4
+namespace q4h fp32 b41d447c7ea42410f851ce4927a041f6
+namespace q4_0 fp32 cc66df65700bd77b2611300ed9063f6a
+namespace q4_0_unrotated fp32 52bf703e5febdac3309094d180a9ee79
+state bf16 cell 78446592 lane 263127040 cached 46596096
+namespace int8 bf16 3df459ebce46830382c49045f512b495
+namespace bf16 bf16 6a860f242ae7326cb9848f6a4d765bd4
+namespace q4h bf16 b41d447c7ea42410f851ce4927a041f6
+namespace q4_0 bf16 cc66df65700bd77b2611300ed9063f6a
+namespace q4_0_unrotated bf16 52bf703e5febdac3309094d180a9ee79
 family Qwen3.8-Flash-Next
 facts experts 1 recurrent-state 1 ple-table 1 sparse-kv 1 dense-ffn 0 context 262144..1010000 activations auto
 kv layers 12 heads 2 dimension 256 index 128 values-token-major
@@ -107,14 +98,14 @@ kv bf16 page 811008 index-page 24576 alignment 32 extents 96..224
 kv bf16 extent-pages 1:0 31:0 32:0 63:0 64:0 127:96 128:128 129:128 255:224 256:128 257:128 511:160 512:128 1000:160 4095:224 4096:128 10000:128 65535:96 65536:128 100000:160 262144:128 1000000:160
 kv q4h page 227328 index-page 24576 alignment 256 extents 512..768
 kv q4h extent-pages 1:0 31:0 32:0 63:0 64:0 127:0 128:0 129:0 255:0 256:0 257:0 511:0 512:512 1000:768 4095:768 4096:512 10000:768 65535:768 65536:512 100000:512 262144:512 1000000:512
-state fp32 cell 115802112 lane 259719168 cached 35586048
-namespace int8 fp32 c1558e67db3c3430234d2d25815bf17f
-namespace bf16 fp32 8325839c2ceddbcfc4bed783e2c8078b
-namespace q4h fp32 6ecf95d98cec515e6696f7ab9d5442c6
-state bf16 cell 59179008 lane 146472960 cached 35586048
-namespace int8 bf16 c1558e67db3c3430234d2d25815bf17f
-namespace bf16 bf16 8325839c2ceddbcfc4bed783e2c8078b
-namespace q4h bf16 6ecf95d98cec515e6696f7ab9d5442c6
+state fp32 cell 115802112 lane 302546944 cached 35586048
+namespace int8 fp32 373bf0cb500f84c88f49ca482e8f2a18
+namespace bf16 fp32 003ac20e480702e5621c8e07db40bf48
+namespace q4h fp32 20cfa777620e5ef2daf0a64c79bca6a1
+state bf16 cell 59179008 lane 189300736 cached 35586048
+namespace int8 bf16 373bf0cb500f84c88f49ca482e8f2a18
+namespace bf16 bf16 003ac20e480702e5621c8e07db40bf48
+namespace q4h bf16 20cfa777620e5ef2daf0a64c79bca6a1
 family Qwen4-35B-A3B
 facts experts 1 recurrent-state 1 ple-table 1 sparse-kv 1 dense-ffn 0 context 1048576..1048576 activations bf16
 kv layers 10 heads 2 dimension 256 index 128 values-token-major
@@ -124,14 +115,14 @@ kv bf16 page 675840 index-page 20480 alignment 32 extents 128..288
 kv bf16 extent-pages 1:0 31:0 32:0 63:0 64:0 127:0 128:128 129:128 255:224 256:128 257:128 511:160 512:128 1000:192 4095:192 4096:128 10000:192 65535:192 65536:128 100000:160 262144:128 1000000:160
 kv nvfp4 page 204800 index-page 20480 alignment 64 extents 384..960
 kv nvfp4 extent-pages 1:0 31:0 32:0 63:0 64:0 127:0 128:0 129:0 255:0 256:0 257:0 511:448 512:512 1000:960 4095:576 4096:512 10000:832 65535:704 65536:512 100000:704 262144:512 1000000:576
-state fp32 cell 64552960 lane 141950976 cached 20709376
-namespace int8 fp32 783101de422cc3a4a2185597eff3cbac
-namespace bf16 fp32 ff3941f0909d9e81c7936c9c69beefae
-namespace nvfp4 fp32 d220d7f421479cf453b9e6588b6cdf19
-state bf16 cell 33095680 lane 79036416 cached 20709376
-namespace int8 bf16 783101de422cc3a4a2185597eff3cbac
-namespace bf16 bf16 ff3941f0909d9e81c7936c9c69beefae
-namespace nvfp4 bf16 d220d7f421479cf453b9e6588b6cdf19
+state fp32 cell 64552960 lane 169672704 cached 20709376
+namespace int8 fp32 041a58992574656f59afb289c10f3903
+namespace bf16 fp32 0e0e7c2d1d3c05245ca89d847dc2ccdd
+namespace nvfp4 fp32 12cb5d48c04e39711b9db51f4bf219bb
+state bf16 cell 33095680 lane 106758144 cached 20709376
+namespace int8 bf16 041a58992574656f59afb289c10f3903
+namespace bf16 bf16 0e0e7c2d1d3c05245ca89d847dc2ccdd
+namespace nvfp4 bf16 12cb5d48c04e39711b9db51f4bf219bb
 family Qwen3.5-4B
 facts experts 0 recurrent-state 1 ple-table 0 sparse-kv 0 dense-ffn 1 context 262144..262144 activations auto
 kv layers 8 heads 4 dimension 256 index 0
@@ -145,18 +136,18 @@ kv q4_0 page 294912 index-page 0 alignment 32 extents 256..672
 kv q4_0 extent-pages 1:0 31:0 32:0 63:0 64:0 127:0 128:0 129:0 255:0 256:256 257:256 511:480 512:256 1000:480 4095:448 4096:256 10000:416 65535:352 65536:256 100000:352 262144:256 1000000:320
 kv q4_0_unrotated page 294912 index-page 0 alignment 32 extents 256..672
 kv q4_0_unrotated extent-pages 1:0 31:0 32:0 63:0 64:0 127:0 128:0 129:0 255:0 256:256 257:256 511:480 512:256 1000:480 4095:448 4096:256 10000:416 65535:352 65536:256 100000:352 262144:256 1000000:320
-state fp32 cell 51511296 lane 103022592 cached 14548992
-namespace int8 fp32 dd0a2d43fd151d3695dc65798205bf3b
-namespace bf16 fp32 e4d7866d0f34ff7c80486317e1da121f
-namespace q4h fp32 4e1e15d2b29f7b03db6176b41bb2fb88
-namespace q4_0 fp32 3df512ea3f54bf6031f7a59a94809eac
-namespace q4_0_unrotated fp32 9d4e2e44320279a50550b757938aaa33
-state bf16 cell 26345472 lane 52690944 cached 14548992
-namespace int8 bf16 dd0a2d43fd151d3695dc65798205bf3b
-namespace bf16 bf16 e4d7866d0f34ff7c80486317e1da121f
-namespace q4h bf16 4e1e15d2b29f7b03db6176b41bb2fb88
-namespace q4_0 bf16 3df512ea3f54bf6031f7a59a94809eac
-namespace q4_0_unrotated bf16 9d4e2e44320279a50550b757938aaa33
+state fp32 cell 51511296 lane 125206528 cached 14548992
+namespace int8 fp32 de64ab8e4b4fc12585c81d326ea52c0e
+namespace bf16 fp32 e87e8b1d82a1e5319932ed982fd20aed
+namespace q4h fp32 585100cf93723a60826ea325f2d933ed
+namespace q4_0 fp32 5d6aac1c9be2ed3f4ec2c1529ddef5ae
+namespace q4_0_unrotated fp32 29c4cc97c54c81e4923e51ec93ad7bfa
+state bf16 cell 26345472 lane 74874880 cached 14548992
+namespace int8 bf16 de64ab8e4b4fc12585c81d326ea52c0e
+namespace bf16 bf16 e87e8b1d82a1e5319932ed982fd20aed
+namespace q4h bf16 585100cf93723a60826ea325f2d933ed
+namespace q4_0 bf16 5d6aac1c9be2ed3f4ec2c1529ddef5ae
+namespace q4_0_unrotated bf16 29c4cc97c54c81e4923e51ec93ad7bfa
 family Qwen3.5-4B draft standard
 facts experts 0 recurrent-state 1 ple-table 0 sparse-kv 0 dense-ffn 1 context 262144..262144 activations auto
 kv layers 8 heads 4 dimension 256 index 0
@@ -170,18 +161,18 @@ kv q4_0 page 294912 index-page 0 alignment 32 extents 256..672
 kv q4_0 extent-pages 1:0 31:0 32:0 63:0 64:0 127:0 128:0 129:0 255:0 256:256 257:256 511:480 512:256 1000:480 4095:448 4096:256 10000:416 65535:352 65536:256 100000:352 262144:256 1000000:320
 kv q4_0_unrotated page 294912 index-page 0 alignment 32 extents 256..672
 kv q4_0_unrotated extent-pages 1:0 31:0 32:0 63:0 64:0 127:0 128:0 129:0 255:0 256:256 257:256 511:480 512:256 1000:480 4095:448 4096:256 10000:416 65535:352 65536:256 100000:352 262144:256 1000000:320
-state fp32 cell 51511296 lane 1260650496 cached 1172176896
-namespace int8 fp32 c68843b59bd74c273306101c54d30877
-namespace bf16 fp32 8e89416f86159af9ca773d89352122af
-namespace q4h fp32 4329c67501ebb846da966b8b4ca8ab93
-namespace q4_0 fp32 7cc073b4261eb9f4530eb8f688e3e9be
-namespace q4_0_unrotated fp32 09e03c5a78c552f8ad2771f6d08a6591
-state bf16 cell 26345472 lane 1210318848 cached 1172176896
-namespace int8 bf16 c68843b59bd74c273306101c54d30877
-namespace bf16 bf16 8e89416f86159af9ca773d89352122af
-namespace q4h bf16 4329c67501ebb846da966b8b4ca8ab93
-namespace q4_0 bf16 7cc073b4261eb9f4530eb8f688e3e9be
-namespace q4_0_unrotated bf16 09e03c5a78c552f8ad2771f6d08a6591
+state fp32 cell 51511296 lane 1282834432 cached 1172176896
+namespace int8 fp32 a910002c3c06e0046134b31a81a6bd69
+namespace bf16 fp32 2a79b44db7fe754d2cd45e20c22a5c29
+namespace q4h fp32 10bd98f7bd325036a6737322847df04a
+namespace q4_0 fp32 bbfd85b0766b818909d72c14cbd0830c
+namespace q4_0_unrotated fp32 b17a46d598ff98568428f78a8f69fe22
+state bf16 cell 26345472 lane 1232502784 cached 1172176896
+namespace int8 bf16 a910002c3c06e0046134b31a81a6bd69
+namespace bf16 bf16 2a79b44db7fe754d2cd45e20c22a5c29
+namespace q4h bf16 10bd98f7bd325036a6737322847df04a
+namespace q4_0 bf16 bbfd85b0766b818909d72c14cbd0830c
+namespace q4_0_unrotated bf16 b17a46d598ff98568428f78a8f69fe22
 family Kev-0.8B
 facts experts 0 recurrent-state 1 ple-table 0 sparse-kv 0 dense-ffn 1 context 262144..262144 activations auto
 kv layers 6 heads 2 dimension 256 index 0
@@ -195,18 +186,18 @@ kv q4_0 page 110592 index-page 0 alignment 64 extents 640..1792
 kv q4_0 extent-pages 1:0 31:0 32:0 63:0 64:0 127:0 128:0 129:0 255:0 256:0 257:0 511:0 512:0 1000:960 4095:1344 4096:1024 10000:832 65535:704 65536:1024 100000:704 262144:1024 1000000:1600
 kv q4_0_unrotated page 110592 index-page 0 alignment 64 extents 640..1792
 kv q4_0_unrotated extent-pages 1:0 31:0 32:0 63:0 64:0 127:0 128:0 129:0 255:0 256:0 257:0 511:0 512:0 1000:960 4095:1344 4096:1024 10000:832 65535:704 65536:1024 100000:704 262144:1024 1000000:1600
-state fp32 cell 19759104 lane 39518208 cached 5898240
-namespace int8 fp32 b452e0a4e77009289700e9470472f21d
-namespace bf16 fp32 a2f0700a4bda9def0a762bc8a39e97d3
-namespace q4h fp32 4b85106a639a66072657ed7a6271dac2
-namespace q4_0 fp32 7d523c7401643e01f139a03f26f9f3bf
-namespace q4_0_unrotated fp32 50420fc78983eb11e55b712eb3f0d965
-state bf16 cell 10321920 lane 20643840 cached 5898240
-namespace int8 bf16 b452e0a4e77009289700e9470472f21d
-namespace bf16 bf16 a2f0700a4bda9def0a762bc8a39e97d3
-namespace q4h bf16 4b85106a639a66072657ed7a6271dac2
-namespace q4_0 bf16 7d523c7401643e01f139a03f26f9f3bf
-namespace q4_0_unrotated bf16 50420fc78983eb11e55b712eb3f0d965
+state fp32 cell 19759104 lane 51380224 cached 5898240
+namespace int8 fp32 a532f1a15ad3be21fdf85f6f5b17071d
+namespace bf16 fp32 4dfca8fd344774dc9a826773032ed741
+namespace q4h fp32 3f4a857bbe50404728e0f56ac93a7e9c
+namespace q4_0 fp32 6d675e2c0446fa616c36ec77de9995d4
+namespace q4_0_unrotated fp32 35317715391b536bd1a2b3190179f394
+state bf16 cell 10321920 lane 32505856 cached 5898240
+namespace int8 bf16 a532f1a15ad3be21fdf85f6f5b17071d
+namespace bf16 bf16 4dfca8fd344774dc9a826773032ed741
+namespace q4h bf16 3f4a857bbe50404728e0f56ac93a7e9c
+namespace q4_0 bf16 6d675e2c0446fa616c36ec77de9995d4
+namespace q4_0_unrotated bf16 35317715391b536bd1a2b3190179f394
 family Flint
 facts experts 1 recurrent-state 0 ple-table 0 sparse-kv 0 dense-ffn 0 context 262144..262144 activations auto
 kv layers 49 heads 4 dimension 128 index 0 window 512 layers 0xdddddddddddc
@@ -215,11 +206,11 @@ kv int8 extent-pages 1:0 31:0 32:0 63:0 64:0 127:0 128:0 129:0 255:0 256:256 257
 kv bf16 page 917504 index-page 0 alignment 2 extents 74..218
 kv bf16 extent-pages 1:0 31:0 32:0 63:0 64:0 127:126 128:128 129:128 255:126 256:128 257:128 511:170 512:128 1000:100 4095:178 4096:128 10000:100 65535:86 65536:128 100000:100 262144:128 1000000:100
 state fp32 cell 0 lane 10747904 cached 2359296
-namespace int8 fp32 4d5bf532a40477b69bd3ce79b23ea775
-namespace bf16 fp32 41bc1552960ffaa67620f063ef574e20
+namespace int8 fp32 ed56e8306a2df574a90e131c82cdc917
+namespace bf16 fp32 a6dd604a034afdde42b6ff9be63e1c34
 state bf16 cell 0 lane 10747904 cached 2359296
-namespace int8 bf16 4d5bf532a40477b69bd3ce79b23ea775
-namespace bf16 bf16 41bc1552960ffaa67620f063ef574e20
+namespace int8 bf16 ed56e8306a2df574a90e131c82cdc917
+namespace bf16 bf16 a6dd604a034afdde42b6ff9be63e1c34
 family Inkling-2-Mini
 facts experts 1 recurrent-state 0 ple-table 0 sparse-kv 0 dense-ffn 0 context 1010000..1010000 activations bf16
 kv layers 48 heads 8 dimension 128 index 0 window 1023 layers 0x7df7df7df7df
@@ -228,8 +219,21 @@ kv int8 extent-pages 1:0 31:0 32:0 63:0 64:0 127:0 128:128 129:128 255:192 256:1
 kv bf16 page 1048576 index-page 0 alignment 1 extents 64..192
 kv bf16 extent-pages 1:0 31:0 32:0 63:0 64:64 127:127 128:64 129:129 255:85 256:64 257:64 511:73 512:64 1000:125 4095:117 4096:64 10000:125 65535:85 65536:64 100000:125 262144:64 1000000:125
 state fp32 cell 1916928 lane 48431104 cached 4571136
-namespace int8 fp32 a5d94492d551c357d6aa62d113c9b0e3
-namespace bf16 fp32 68b4bf5616adec3de9c42107866c2609
+namespace int8 fp32 1d52602717fffaac4a775ed69e68d97b
+namespace bf16 fp32 643e849469737d16af6614f203dac2a2
 state bf16 cell 1916928 lane 48431104 cached 4571136
-namespace int8 bf16 a5d94492d551c357d6aa62d113c9b0e3
-namespace bf16 bf16 68b4bf5616adec3de9c42107866c2609
+namespace int8 bf16 1d52602717fffaac4a775ed69e68d97b
+namespace bf16 bf16 643e849469737d16af6614f203dac2a2
+family Muse-Glimmer-1.5-30B
+facts experts 0 recurrent-state 0 ple-table 0 sparse-kv 0 dense-ffn 1 context 1048576..1048576 activations bf16
+kv layers 52 heads 2 dimension 128 index 0 window 2047 layers 0x7777777777777
+kv int8 page 219648 index-page 0 alignment 256 extents 512..768
+kv int8 extent-pages 1:0 31:0 32:0 63:0 64:0 127:0 128:0 129:0 255:0 256:0 257:0 511:0 512:512 1000:768 4095:768 4096:512 10000:768 65535:768 65536:512 100000:512 262144:512 1000000:512
+kv bf16 page 425984 index-page 0 alignment 4 extents 160..472
+kv bf16 extent-pages 1:0 31:0 32:0 63:0 64:0 127:0 128:0 129:0 255:252 256:256 257:256 511:252 512:256 1000:200 4095:372 4096:256 10000:200 65535:172 65536:256 100000:200 262144:256 1000000:200
+state fp32 cell 0 lane 49610752 cached 7667712
+namespace int8 fp32 268a05b16f766ed224e99cca46604adc
+namespace bf16 fp32 5b9246989efdd88d9659b386d8d447a7
+state bf16 cell 0 lane 49610752 cached 7667712
+namespace int8 bf16 268a05b16f766ed224e99cca46604adc
+namespace bf16 bf16 5b9246989efdd88d9659b386d8d447a7

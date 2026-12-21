@@ -12,6 +12,7 @@
 #include "ops/Vision.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cstdint>
 #include <iostream>
 #include <string>
@@ -106,6 +107,16 @@ void run(metal::MetalBackend &backend, ops::VisionLayout layout) {
   requireAffineExtent(&VisionWeights::mergerUpProjection, merged, merged, "vision merger up projection");
   requireAffineExtent(&VisionWeights::mergerDownProjection, layout.outputHiddenSize, merged,
                       "vision merger down projection");
+  // Every encoder's scratch (ops::ScratchArena): a positive multiple of four
+  // patches, and sizes whose pages do not overflow.
+  for (const uint32_t patches : {0U, 6U})
+    test::rejects([&] { const ops::Vision vision(backend, model, patches); },
+                  "vision scratch must cover a positive multiple of four patches",
+                  "an encoder of " + std::to_string(patches) + " patches was accepted");
+  for (const auto sizes : {std::array<uint64_t, 2>{uint64_t{1} << 63, uint64_t{1} << 63},
+                           std::array<uint64_t, 2>{~uint64_t{0} - 1, 0}})
+    test::rejects([&] { static_cast<void>(ops::ScratchArena::bytes(sizes)); }, "vision scratch byte count overflows",
+                  "an overflowing scratch was sized");
   for (const uint32_t depth : {layout.depth - 1, layout.depth + 1}) {
     VisionWeights changed = model;
     changed.blocks.resize(depth, model.blocks.back());

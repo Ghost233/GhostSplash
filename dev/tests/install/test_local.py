@@ -742,6 +742,7 @@ class LocalModelTest(unittest.TestCase):
         with self.assertRaisesRegex(
             models.ModelError,
             f"the split GGUF model-UD-Q4_K_M in {directory} is incomplete: "
+            "of its 3 parts it lacks 3; found "
             f"{parts[0]}, {parts[1]}",
         ):
             self.prepare(directory / parts[0], draft)
@@ -798,6 +799,7 @@ class LocalModelTest(unittest.TestCase):
                 self.assertRaisesRegex(
                     models.ModelError,
                     f"the split GGUF {model} in {directory} is incomplete: "
+                    "of its 3 parts it lacks 3; found "
                     f"{parts[0]}, {parts[1]}$",
                 ),
             ):

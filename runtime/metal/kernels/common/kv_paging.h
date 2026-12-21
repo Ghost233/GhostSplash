@@ -112,10 +112,10 @@ template <typename CacheElement, uint HeadDim> constexpr uint splash_kv_scale_by
   using Format = SplashKvFormat<CacheElement>;
   static_assert(!Format::ScaleBlock || HeadDim % Format::ScaleBlock == 0, "a head holds whole scale blocks");
   // A block-packed format's scale is in its blocks, not in a plane of its own.
-  return Format::BlockBytes    ? 0
-         : Format::TokenScales ? sizeof(float)
-         : Format::ScaleBlock  ? HeadDim / Format::ScaleBlock
-                               : 0;
+  if constexpr (Format::BlockBytes) return 0;
+  else if constexpr (Format::TokenScales) return sizeof(float);
+  else if constexpr (Format::ScaleBlock) return HeadDim / Format::ScaleBlock;
+  else return 0;
 }
 
 // An element's index in a layer's region of one tensor of a format of one

@@ -104,10 +104,12 @@ std::optional<PayloadBounds> payloadBounds(FrameType type,
   case FrameType::GpuShare:
     return bounded(kGpuShareFixedBytes, kGpuShareFixedBytes);
   case FrameType::ImagePixels:
-    // At most an image of the most patches the protocol takes.
+    // At most an image of the most patches the protocol takes, or a video's
+    // group of such frames where the tower takes video.
     return bounded(kImagePixelsFixedBytes + 1,
-                   kImagePixelsFixedBytes +
-                       ops::imagePixelBytes(ops::kMaximumImagePatches, 1, limits.imagePatchPixels));
+                   kImagePixelsFixedBytes + ops::imagePixelBytes(ops::kMaximumImagePatches, 1,
+                                                                 limits.imagePatchPixels) *
+                                                (limits.videoPool ? ops::kVideoGroupFrames : 1));
   default:
     // The engine never receives an event.
     return std::nullopt;
@@ -356,7 +358,7 @@ std::optional<ProtocolIssue> validateRequest(const RequestFrame &request,
                    "image span count exceeds its limit");
   }
   if (auto error = imageSpansValidationError(request.imageSpans, request.promptTokens.size(), 0,
-                                             limits.imagePatchPixels)) {
+                                             limits.imagePatchPixels, limits.videoPool)) {
     return invalid(IssueCode::InvalidCount, std::string(*error));
   }
   if (request.generationPromptTokens >= request.promptTokens.size()) {
@@ -437,6 +439,12 @@ std::optional<ProtocolIssue> validateRequest(const RequestFrame &request,
       (!request.thinkingBudget || request.thinkingBudget->start.empty())) {
     return invalid(IssueCode::InvalidCount,
                    "only a thinking budget with a start can open thinking again");
+  }
+  // A header's recipient is the start's token before its close.
+  if ((request.flags & RequestThinkingHeader) &&
+      (!(request.flags & RequestThinkingReturns) || request.thinkingBudget->start.size() < 2)) {
+    return invalid(IssueCode::InvalidCount,
+                   "only thinking that opens again can open at a header of 2 tokens or more");
   }
   return std::nullopt;
 }
@@ -893,7 +901,7 @@ ProtocolResult<ClientMessage> decodeRequest(std::vector<uint8_t> &&payload,
   }
   request.priority = static_cast<RequestPriority>(priority);
   request.constraint = static_cast<ConstraintMode>(constraint);
-  if (request.flags & ~(kRequestFlagBits | kReturnProgressFlag | kInlineReadoutsFlag)) {
+  if (request.flags & ~(kRequestFlagBits | kReturnProgressFlag | kInlineReadoutsFlag | kSpanFramesFlag)) {
     return failure<ClientMessage>(
         requestIssue(IssueCode::InvalidEnumValue, request.requestId,
                      "request flags are not defined by native protocol"));
@@ -946,8 +954,9 @@ ProtocolResult<ClientMessage> decodeRequest(std::vector<uint8_t> &&payload,
     // Its pixels come as the engine asks for them (ImagePixelsFrame).
     span.pixelsOmitted = true;
   }
+  const bool spanFrames = request.flags & kSpanFramesFlag;
   const uint64_t wordBytes =
-      (uint64_t{scoreCount} + thinkingEndCount + thinkingStartCount) *
+      (uint64_t{scoreCount} + thinkingEndCount + thinkingStartCount + (spanFrames ? imageSpanCount : 0)) *
       sizeof(uint32_t);
   const uint64_t remaining = reader.remaining();
   const uint64_t readoutBytes = remaining >= wordBytes ? remaining - wordBytes : 0;
@@ -957,12 +966,22 @@ ProtocolResult<ClientMessage> decodeRequest(std::vector<uint8_t> &&payload,
            : readoutBytes != 0) ||
       !reader.words(scoreCount, request.scoreTokens) ||
       !reader.words(thinkingEndCount, thinking.end) ||
-      !reader.words(thinkingStartCount, thinking.start) ||
-      !reader.words(readoutBytes / 4, request.readoutPositions) || reader.remaining()) {
-    return failure<ClientMessage>(
-        requestIssue(IssueCode::InvalidPayloadLength, request.requestId,
-                     "score or thinking token payload does not match its "
-                     "counts"));
+      !reader.words(thinkingStartCount, thinking.start)) {
+    return failure<ClientMessage>(requestIssue(
+        IssueCode::InvalidPayloadLength, request.requestId,
+        spanFrames ? "score, thinking or image span frame count payload does not match its counts"
+                   : "score or thinking token payload does not match its counts"));
+  }
+  // A span of more than one frame is a video's group, which its tower pools
+  // (ProtocolLimits::videoPool); the validation refuses one it cannot take.
+  // The length above holds each span's count when the request carries them.
+  for (ImageSpan &span : request.imageSpans) {
+    if (spanFrames) static_cast<void>(reader.u32(span.frames));
+    span.pool = span.frames > 1 ? limits.videoPool : 1;
+  }
+  if (!reader.words(readoutBytes / 4, request.readoutPositions) || reader.remaining()) {
+    return failure<ClientMessage>(requestIssue(
+        IssueCode::InvalidPayloadLength, request.requestId, "inline readout payload is malformed"));
   }
   if (thinking.tokens != kNoThinkingBudget)
     request.thinkingBudget = std::move(thinking);

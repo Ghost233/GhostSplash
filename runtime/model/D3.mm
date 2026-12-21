@@ -34,7 +34,7 @@ struct D3::Impl {
   std::string decisionType;
   ops::LinearScratch scratch;
   MetalBuffer tokens, hidden[2], normed, packed, queries, keys, values, transposedValues, attention;
-  MetalBuffer gate, intermediate, mixed, residual, gpacked, gqueries, gkeys, gvalues, decay, beta, recurrentRows;
+  MetalBuffer gate, intermediate, mixed, residual, gpacked, gkeyRows, gvalues, decay, beta, recurrentRows;
   MetalBuffer conv[2], state[2], cosine, sine, logits;
   MetalBuffer kvCodes, kvScales;
   metal::CommandTiming timing;
@@ -62,8 +62,8 @@ struct D3::Impl {
       {&cosine,r*32*4*(visionWeights?4:1)}, {&sine,r*32*4*(visionWeights?4:1)}, {&logits,4*128*256*4},
       {&gate,chunk*d.intermediateSize*4}, {&intermediate,chunk*d.intermediateSize*2},
       {&mixed,chunk*d.attentionWidth*2}, {&residual,chunk*d.hiddenSize*2},
-      {&gpacked,chunk*d.packedGdnWidth*2}, {&gqueries,chunk*d.gdnKeyHeads*128*2},
-      {&gkeys,chunk*d.gdnKeyHeads*128*2}, {&gvalues,chunk*d.attentionWidth*2},
+      {&gpacked,chunk*d.packedGdnWidth*2}, {&gkeyRows,chunk*d.gdnKeyHeads*128*4},
+      {&gvalues,chunk*d.attentionWidth*2},
       {&decay,chunk*d.gdnValueHeads*4}, {&beta,chunk*d.gdnValueHeads*2},
       {&recurrentRows,chunk*d.attentionWidth*2},
       {&conv[0],3ull*d.convolutionDimension*2}, {&conv[1],3ull*d.convolutionDimension*2},
@@ -179,7 +179,7 @@ struct D3::Impl {
     if (!in.images.empty() && !visionWeights)
       throw std::invalid_argument("this encoder is serving without vision");
     if (auto error = imageSpansValidationError(in.images, in.tokens.size(), in.pixels.size(),
-                                               ops::kQwen4BVision.patchSize))
+                                               ops::kQwen4BVision.patchSize, 0))
       throw std::invalid_argument(std::string(*error));
     for (const auto &image : in.images)
       if (!std::ranges::all_of(in.tokens.subspan(image.offset, image.tokens), [](uint32_t token) { return token == 248056; }))
@@ -272,7 +272,7 @@ struct D3::Impl {
           ops::Normalization::addRms(g,residualInput,l.inputNorm,normed,d.hiddenSize,active);
           linear.addProjection(g,normed,m->inputProjection,gpacked,active,scratch);
           const uint32_t a=block++&1, b=a^1;
-          ops::GDN::addPrefill(g,backend,{gpacked,m->convolutionWeights,conv[a],conv[b],gqueries,gkeys,gvalues,
+          ops::GDN::addPrefill(g,backend,{gpacked,m->convolutionWeights,conv[a],conv[b],gkeyRows,gvalues,
             m->decay,m->timeBias,decay,beta,state[a],state[b],recurrentRows,m->mixerNorm,mixed},
             {d.gdnKeyHeads,d.gdnValueHeads,128,d.convolutionDimension,d.packedGdnWidth},active,ops::GdnStateFormat::Float32,m->outputHeadOrder);
           linear.addResidualProjection(g,mixed,m->outputProjection,residualInput,residual,active,scratch);

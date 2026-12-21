@@ -1,6 +1,7 @@
 import json
 import math
 import re
+from array import array
 from dataclasses import replace
 
 from dev.tests.install.test_kev_metadata import kev_metadata
@@ -243,7 +244,7 @@ class KevTests(HarnessTestCase):
 
         request = replace(
             example_score_request(),
-            prompt_tokens=(1, 248050, 248050, 248062),
+            prompt_tokens=array("I", (1, 248050, 248050, 248062)),
             score_tokens=(1, 2),
             flags=wire.RequestFlag.DECISION_SCORING,
         )

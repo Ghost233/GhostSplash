@@ -75,7 +75,7 @@ void addSingleTokenLinear(metal::CommandGraph &graph, metal::MetalBuffer input, 
   for (const QuantizedSegment &segment : projection.blocks().segments) {
     if (segment.isFloat() && segment.formatId != QuantizedSegment::kFloat32) {
       addGgufFloat(graph, input, segment, output, 1, projection.outputSize, segment.columnOffset,
-                   projection.destination, FloatTile::Simdgroup);
+                   projection.destination, {.tile = FloatTile::Simdgroup});
       continue;
     }
     const SingleTokenParams p{projection.inputSize, planeInputs, segment.outputSize,
