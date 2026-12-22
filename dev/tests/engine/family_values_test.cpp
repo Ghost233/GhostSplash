@@ -108,6 +108,7 @@ std::string familyValues() {
       }
       const std::string reason = facts.format == kv::Format::Nvfp4
           ? " is the KV format Qwen4-35B-A3B was trained with"
+          : facts.format == kv::Format::Q4 ? " is the KV format Muse-Glimmer-1.5-30B was trained with"
           : " is unavailable for this attention layout";
       require(refusal == "--kv-format " + std::string(facts.name) + reason + "; " +
                              std::string(family.family) + " takes " + kv::formatChoices(own.kvFormats),
@@ -116,6 +117,7 @@ std::string familyValues() {
     for (const kv::Format format : formats) {
       kv::Layout layout = kv;
       layout.format = format;
+      require(layout.valid(), std::string(family.family) + " takes a KV format its layout cannot hold");
       out << "kv " << kv::formatName(format) << " page " << layout.bytesPerModelPage(kv::PageForm::Full)
           << " index-page " << layout.bytesPerModelPage(kv::PageForm::Index)
           << " alignment " << layout.extentAlignmentPages() << " extents " << layout.minimumExtentPages() << ".."

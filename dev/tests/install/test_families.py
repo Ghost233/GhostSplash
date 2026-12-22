@@ -17,6 +17,7 @@ ROOT = Path(__file__).resolve().parents[3]
 UNUSABLE = {
     "Qwen3.8-27B": {
         "--expert-memory",
+        "--expert-file-cache",
         "--ple-memory",
         "--ple-file-cache",
         "--sparse-kv-memory",
@@ -74,6 +75,7 @@ UNUSABLE = {
     # budget caps from its header; it has no recurrent state.
     "Muse-Glimmer-1.5-30B": {
         "--expert-memory",
+        "--expert-file-cache",
         "--state-format",
         "--cached-states",
         "--ple-memory",
@@ -182,6 +184,7 @@ class OptionReportTests(unittest.TestCase):
             formats[name] = element
         formats["Qwen3.8-Flash-Next"] = element | {"q4h"}
         formats["Qwen4-35B-A3B"] = element | {"nvfp4", "q4h"}
+        formats["Muse-Glimmer-1.5-30B"] = element | {"q4_gs32_zpf16"}
         self.assertEqual(
             {name: set(family["kv_formats"]) for name, family in report.items()},
             formats,

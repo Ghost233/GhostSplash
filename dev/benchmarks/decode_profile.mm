@@ -1,6 +1,6 @@
 // Per-kernel GPU time attribution for the production executor.
 //
-//   decode-profile METALLIB MODEL_ROOT [--prompt-tokens N] [--prompt-token-file PATH] [--context-tokens N] [--cycles K] [--kv-format int8|bf16|nvfp4] [--prefill-only 0|1] [--max-width 1..4]
+//   decode-profile METALLIB MODEL_ROOT [--prompt-tokens N] [--prompt-token-file PATH] [--context-tokens N] [--cycles K] [--kv-format int8|bf16|nvfp4|q4_gs32_zpf16] [--prefill-only 0|1] [--max-width 1..4]
 //                  [--state-format fp32|bf16] [--weights original|auto] [--expert-memory auto|off|SIZE] [--ple-memory auto|off|SIZE] [--dispatch-list FILE] [--verify-rows auto|all] [--step-rows T] [--attribute on|off]
 //                  [--census on|off] [--census-cycles N] [--plain R] [--experts on|off] [--chat-tokens FILE]
 //                  [--warmups on|off] [--warmup-widths N] [--serving-check on|off]
@@ -656,7 +656,7 @@ int main(int argc, char **argv) {
     try {
       if (argc < 3) {
         std::cerr << "usage: decode-profile METALLIB MODEL_ROOT "
-                     "[--prompt-tokens N] [--prompt-token-file PATH] [--context-tokens N] [--cycles K] [--kv-format int8|bf16|nvfp4] [--prefill-only 0|1] [--max-width 1..4] "
+                     "[--prompt-tokens N] [--prompt-token-file PATH] [--context-tokens N] [--cycles K] [--kv-format int8|bf16|nvfp4|q4_gs32_zpf16] [--prefill-only 0|1] [--max-width 1..4] "
                      "[--state-format fp32|bf16] [--weights original|auto] [--expert-memory auto|off|SIZE] [--ple-memory auto|off|SIZE] "
                      "[--dispatch-list FILE] [--verify-rows auto|all] [--step-rows T] [--lane-rows R] [--activations auto|bf16] [--attribute on|off] [--census on|off] [--census-cycles N] [--plain R] [--experts on|off] "
                      "[--widths N] "
