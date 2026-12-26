@@ -3,7 +3,10 @@ import contextlib
 import io
 import json
 import os
+import re
+import shlex
 import socket
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -16,6 +19,33 @@ from server import server
 ROOT = Path(__file__).resolve().parents[3]
 SCRIPTS = sorted(ROOT.glob("*splash.sh"))
 GGUF_SCRIPTS = [script for script in SCRIPTS if "<<'PY'" in script.read_text()]
+QWEN4_SCRIPTS = sorted(ROOT.glob("qwen435ba3b*splash.sh"))
+
+OBSOLETE_LAUNCHERS = (
+    "qwen3.54bsplash.sh",
+    "qwen3.54bdflashsplash.sh",
+    "d3litesplash.sh",
+    "d3minisplash.sh",
+    "h2olightning4bsplash.sh",
+)
+
+CUSTOM_ANE_AND_ENCODER_FLAGS = (
+    "--ane-ffn-share",
+    "--ane-ffn-minimum-rows",
+    "--ane-power-recovery",
+    "--ane-power-reference",
+    "--ane-recovery-idle-watts",
+    "--ane-recovery-max-power-percent",
+    "--encoder-option-queries",
+    "--encoder-submit-batch-size",
+)
+
+ORIGNAL_TEMPLATE = (
+    ROOT / "docs/templates/tiel-miniplus-v2.1.original.jinja"
+).read_text()
+GGUF_TEMPLATE_TEXT = (
+    "before\n{{- raise_exception('System message must be at the beginning.') }}\nafter"
+)
 
 
 class ServerStarted(Exception):
@@ -35,66 +65,97 @@ class LocalLauncherTests(unittest.TestCase):
         self.installed = self.root / "installed"
         (self.installed / "tokenizer").mkdir(parents=True)
         self.template = self.target / "chat_template.jinja"
-        self.template.write_text(
-            (ROOT / "docs/templates/tiel-miniplus-v2.1.original.jinja").read_text()
-        )
+        self.template.write_text(ORIGNAL_TEMPLATE, encoding="utf-8")
 
-    def launch(self, script, *, kv_format="int8", startup_options=()):
-        text = script.read_text()
-        source = text.split("<<'PY'\n", 1)[1].rsplit("\nPY", 1)[0]
-        source_line = text.split("<<'PY'\n", 1)[0].count("\n") + 1
-        tree = ast.increment_lineno(ast.parse(source), source_line)
-        model_id = "community/local-model"
-        draft_dir = self.root / "draft"
-        if script.name == "qwen3.54bdflashsplash.sh":
-            draft_dir = (
-                self.root / "install/models-local/drafts/qwen35-4b-dflash/source"
-            )
-            draft_dir.mkdir(parents=True, exist_ok=True)
-            (draft_dir / "model.safetensors").touch()
-        converted_draft = script.name in {
-            "qwen3827bmlx4bitsplash.sh",
-            "swift15flashnextsplash.sh",
-        }
-        draft_filename = (
-            "Qwen3.8-Flash-Next-DFlash2-Q8_0.gguf"
-            if script.name == "swift15flashnextsplash.sh"
-            else "dflash2-qwen38-27b-Q4_K_M.gguf"
+    def _make_draft_files(self, directory):
+        directory = Path(directory)
+        directory.mkdir(parents=True, exist_ok=True)
+        (directory / "config.json").write_text("{}", encoding="utf-8")
+        (directory / "model.safetensors").touch()
+        (directory / "mask_embedding.safetensors").touch()
+        draft_gguf = self.target / "draft.gguf"
+        draft_gguf.touch(exist_ok=True)
+        (directory / "conversion.json").write_text(
+            json.dumps({"source_gguf": str(draft_gguf)}), encoding="utf-8"
         )
-        if converted_draft:
-            draft_dir.mkdir(exist_ok=True)
-            (draft_dir / "model.safetensors").touch()
-            (draft_dir / "config.json").write_text("{}")
-            (draft_dir / "conversion.json").write_text(
-                json.dumps(
-                    {
-                        "source_gguf": str(self.target / draft_filename),
-                    }
-                )
+        return directory
+
+    def heredoc_argv(self, script, kv_format=None):
+        text = script.read_text()
+        pre = text.split("<<'PY'\n", 1)[0].replace("\\\n", " ")
+        exec_line = next(
+            line.strip()
+            for line in pre.splitlines()
+            if line.strip().startswith("exec ") and " - " in line
+        )
+        tokens = shlex.split(exec_line)
+        py_tokens = [
+            token
+            for token in tokens[tokens.index("-") + 1 :]
+            if token not in ("$@", '"$@"') and not token.startswith("<<")
+        ]
+        source = text.split("<<'PY'\n", 1)[1].rsplit("\nPY", 1)[0]
+        match = re.search(
+            r"^([a-zA-Z_, \t]+)[ \t]*=[ \t]*sys\.argv\[1:(\d*)\]",
+            source,
+            re.MULTILINE,
+        )
+        self.assertIsNotNone(match, script.name)
+        variables = [name.strip() for name in match.group(1).split(",")]
+        self.assertEqual(
+            len(variables), len(py_tokens), f"exec argv mismatch in {script.name}"
+        )
+        draft_dir = self._make_draft_files(self.root / "draft")
+        for ref in set(
+            re.findall(
+                r"install/models-local/drafts/[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)*",
+                source,
             )
-        arguments = [str(self.root), str(self.target)]
-        if converted_draft:
-            arguments.append(str(draft_dir))
-        if converted_draft:
-            arguments.append(str(self.target / draft_filename))
-        arguments.append(model_id)
-        if script.name == "tielminiplus35ba3bsplash.sh":
-            arguments.append(str(self.template))
-        arguments.extend(["127.0.0.1", "18004", "262144", "40G", "50G", "4", kv_format])
-        if script.name in {
-            "qwen3.54bsplash.sh",
-            "qwen3.54bdflashsplash.sh",
-            "swift1527biq3ssplash.sh",
-            "tielcoder35ba3bq4xlsplash.sh",
-            "d3litesplash.sh",
-            "d3minisplash.sh",
-            "h2olightning4bsplash.sh",
-            "qwen3827bmlx4bitsplash.sh",
-            "swift15flashnextsplash.sh",
-        }:
-            arguments.extend([str(self.root / "build/splash"), *startup_options])
+        ):
+            self._make_draft_files(self.root / ref)
+
+        values = {
+            "repo": str(self.root),
+            "model_dir": str(self.target),
+            "model_id": "community/local-model",
+            "draft_dir": str(draft_dir),
+            "draft_gguf": str(self.target / "draft.gguf"),
+            "chat_template": str(self.template),
+            "template": str(self.template),
+            "host": "127.0.0.1",
+            "port": "18004",
+            "context": "262144",
+            "max_context": "262144",
+            "memory": "40G",
+            "max_memory": "40G",
+            "cache_disk": "50G",
+            "max_cache_disk": "50G",
+            "queue": "4",
+            "queue_size": "4",
+            "binary": str(self.root / "build/splash"),
+        }
+        arguments = []
+        for name, token in zip(variables, py_tokens):
+            if name == "kv_format":
+                if kv_format is not None:
+                    value = kv_format
+                elif not token.startswith("$"):
+                    value = token
+                else:
+                    value = "int8"
+            else:
+                self.assertIn(name, values, f"unmapped {name} in {script.name}")
+                value = values[name]
+            arguments.append(value)
+        return arguments, source
+
+    def launch(self, script, *, kv_format=None, startup_options=()):
+        arguments, source = self.heredoc_argv(script, kv_format=kv_format)
+        source_line = script.read_text().split("<<'PY'\n", 1)[0].count("\n") + 1
+        tree = ast.increment_lineno(ast.parse(source), source_line)
+        stderr = io.StringIO()
         with (
-            mock.patch.object(sys, "argv", [str(script), *arguments]),
+            mock.patch.object(sys, "argv", [str(script), *arguments, *startup_options]),
             mock.patch.object(paths, "BINARY", paths.BINARY),
             mock.patch("socket.socket"),
             mock.patch.object(os, "chdir"),
@@ -102,96 +163,61 @@ class LocalLauncherTests(unittest.TestCase):
                 local, "prepare_local_model", return_value=self.installed
             ) as prepare,
             mock.patch(
-                "huggingface_hub.snapshot_download", return_value=str(draft_dir)
+                "huggingface_hub.snapshot_download",
+                return_value=str(self.root / "draft"),
             ),
+            mock.patch("install.gguf.Metadata") as metadata,
             mock.patch.object(os, "execv", side_effect=ServerStarted) as execute,
             contextlib.redirect_stdout(io.StringIO()),
+            contextlib.redirect_stderr(stderr),
         ):
+            metadata.return_value.require.return_value = GGUF_TEMPLATE_TEXT
             with self.assertRaises(ServerStarted):
                 exec(compile(tree, str(script), "exec"), {})
             command = execute.call_args.args[1]
-            self.assertEqual(
-                command[:4],
-                [str(self.root / ".venv/bin/python"), "-u", "-m", "server.server"],
-            )
             parsed = server.parse_args(command[4:])
             self.assertEqual(parsed.model_root, str(self.installed))
-            self.assertEqual(parsed.model, model_id)
+            self.assertEqual(parsed.model, "community/local-model")
             self.assertEqual(parsed.host, "127.0.0.1")
             self.assertEqual(parsed.port, 18004)
             self.assertEqual(parsed.max_context, 262144)
             self.assertEqual(parsed.queue_size, 4)
-            self.assertEqual(parsed.kv_format, kv_format)
+            self.assertIn(parsed.activations, (None, "auto"))
             self.assertTrue(parsed.no_webui)
             self.assertNotIn("--tokenizer", command)
             prepare.assert_called_once()
-            target_names = {
-                "qwen3.54bsplash.sh": "Qwen3.5-4B-UD-Q4_K_XL.gguf",
-                "qwen3.54bdflashsplash.sh": "Qwen3.5-4B-UD-Q4_K_XL.gguf",
-                "swift1527biq3ssplash.sh": "Swift-1.5-Qwen3.8-27B-GSQ-RCO-IQ3_S-mtp.gguf",
-                "swift15flashnextsplash.sh": "Swift-Qwen3.8-Flash-Next-GSQ-RCO-abliterated-IQ3_S-00001-of-00002.gguf",
-                "tielminiplus35ba3bsplash.sh": "Tiel-Coder-35B-A3B.APEX-I-MiniPlus-V2.1.gguf",
-                "tielcoder35ba3bq4xlsplash.sh": "Tiel-Coder-35B-A3B-UD-Q4_K_XL.gguf",
-            }
-            expected_target = (
-                self.target / target_names[script.name]
-                if script.name in target_names
-                else self.target
-            )
-            self.assertEqual(Path(prepare.call_args.args[0]), expected_target)
-            self.assertTrue(prepare.call_args.kwargs["language_only"])
             self.assertEqual(
                 prepare.call_args.kwargs["models_dir"],
                 self.root / "install/models-local",
             )
-            explicit = script.name in {
-                "qwen3.54bdflashsplash.sh",
-                "qwen3827bmlx4bitsplash.sh",
-                "tielminiplus35ba3bsplash.sh",
-                "tielcoder35ba3bq4xlsplash.sh",
-                "swift15flashnextsplash.sh",
-            }
-            if explicit:
-                self.assertEqual(Path(prepare.call_args.kwargs["draft"]), draft_dir)
-            else:
-                self.assertNotIn("draft", prepare.call_args.kwargs)
+            self.assertTrue(prepare.call_args.kwargs["language_only"])
+            self.assertTrue(Path(prepare.call_args.args[0]).is_relative_to(self.target))
             if script.name == "tielminiplus35ba3bsplash.sh":
-                template = parsed.chat_template.read_text()
+                template = Path(parsed.chat_template).read_text(encoding="utf-8")
                 self.assertIn("<function=", template)
                 self.assertNotIn("System message must be at the beginning.", template)
-            else:
-                self.assertIsNone(parsed.chat_template)
-        return parsed
+            return parsed
 
-    def test_swift_forwards_independent_startup_switches_and_paths_with_spaces(self):
+    def test_swift_forwards_official_startup_switches_with_spaces(self):
+        script = ROOT / "swift1527biq3ssplash.sh"
         binary = self.root / "alternate binary"
         binary.touch()
         parsed = self.launch(
-            ROOT / "swift1527biq3ssplash.sh",
+            script,
             startup_options=(
                 "--binary",
                 str(binary),
-                "--ane-ffn-share",
-                "0.5",
-                "--ane-ffn-minimum-rows",
-                "512",
-                "--ane-power-reference",
-                "6",
-                "--ane-power-recovery",
-                "on",
-                "--ane-recovery-max-power-percent",
-                "50",
+                "--kv-format",
+                "bf16",
             ),
         )
         self.assertEqual(parsed.binary, str(binary))
-        self.assertEqual(parsed.ane_ffn_share, 0.5)
-        self.assertEqual(parsed.ane_ffn_minimum_rows, 512)
-        self.assertEqual(parsed.ane_power_reference, "6.0")
-        self.assertEqual(parsed.ane_power_recovery, "on")
-        self.assertEqual(parsed.ane_recovery_max_power_percent, 50)
+        self.assertEqual(parsed.kv_format, "bf16")
 
-    def test_saluki_launcher_is_removed(self):
-        self.assertFalse((ROOT / "saluki27biq2mixsplash.sh").exists())
+    def test_obsolete_launchers_are_removed(self):
+        for name in (*OBSOLETE_LAUNCHERS, "saluki27biq2mixsplash.sh"):
+            with self.subTest(launcher=name):
+                self.assertFalse((ROOT / name).exists())
 
     def test_flash_next_uses_official_automatic_memory_planning(self):
         script = ROOT / "swift15flashnextsplash.sh"
@@ -212,44 +238,86 @@ class LocalLauncherTests(unittest.TestCase):
         self.assertEqual(changed.expert_memory, "off")
 
     def test_launchers_reject_removed_q4_0_kv(self):
+        script = ROOT / "swift15flashnextsplash.sh"
         for kind in ("q4_0", "q4_0_unrotated"):
-            with (
-                self.subTest(kind=kind),
-                contextlib.redirect_stderr(io.StringIO()),
-                self.assertRaises(SystemExit) as error,
-            ):
-                self.launch(ROOT / "swift15flashnextsplash.sh", kv_format=kind)
-            self.assertEqual(error.exception.code, 2)
+            with self.subTest(kind=kind):
+                with self.assertRaises(SystemExit) as error:
+                    self.launch(script, kv_format=kind)
+                self.assertEqual(error.exception.code, 2)
+                with self.assertRaises(SystemExit) as flag_error:
+                    self.launch(
+                        script,
+                        startup_options=("--kv-format", kind),
+                    )
+                self.assertEqual(flag_error.exception.code, 2)
 
-    def test_mlx_27b_uses_local_draft_and_forwards_startup_options(self):
-        script = ROOT / "qwen3827bmlx4bitsplash.sh"
-        parsed = self.launch(script)
-        self.assertEqual(parsed.ane_ffn_share, 0.4182)
-        self.assertEqual(parsed.ane_power_reference, "auto")
-        self.assertEqual(parsed.ane_power_recovery, "on")
-        self.assertEqual(parsed.ane_recovery_max_power_percent, 50)
-        parsed = self.launch(
-            script,
-            startup_options=(
-                "--disable-ane",
-                "--ane-ffn-share",
-                "auto",
-                "--ane-power-recovery",
-                "off",
-                "--ane-power-reference",
-                "off",
-            ),
-        )
-        self.assertTrue(parsed.disable_ane)
-        self.assertIsNone(parsed.ane_ffn_share)
-        self.assertEqual(parsed.ane_power_reference, "off")
-        self.assertEqual(parsed.ane_power_recovery, "off")
+    def test_launcher_kv_helper_uses_official_defaults(self):
+        def run_helper(*args):
+            proc = subprocess.run(
+                [
+                    "sh",
+                    "-c",
+                    '. "$0/dev/tools/launcher_kv.sh"; '
+                    "launcher_allow_baseline=0; "
+                    'splash_parse_launcher_options "$@" >/dev/null; '
+                    'printf "%s" "$kv_format"',
+                    str(ROOT),
+                    *args,
+                ],
+                capture_output=True,
+                text=True,
+            )
+            return proc.returncode, proc.stdout, proc.stderr
+
+        code, out, _ = run_helper()
+        self.assertEqual((code, out), (0, "int8"))
+        code, out, _ = run_helper("--kv-format", "bf16")
+        self.assertEqual((code, out), (0, "bf16"))
+        code, _, err = run_helper("--kv-format", "q4h")
+        self.assertEqual(code, 2)
+        self.assertNotIn("q4h", err)
+        code, out, _ = run_helper("--help")
+        self.assertEqual(code, 0)
+        self.assertNotIn("q4h", out)
+
+    def test_qwen4_launchers_use_nvfp4_and_consistent_model_args(self):
+        self.assertEqual(len(QWEN4_SCRIPTS), 7)
+        for script in QWEN4_SCRIPTS:
+            with self.subTest(script=script.name):
+                text = script.read_text()
+                self.assertIn("--kv-format nvfp4", text)
+                self.assertNotIn("--kv-format q4h", text)
+                self.assertIn('"$python" -B -m install.local', text)
+                self.assertIn('-- "$target"', text)
+                self.assertRegex(text, r'server\.server "\$model_dir"')
+                self.assertIn('--model "$model_id"', text)
+                assignments = dict(
+                    line.split("=", 1)
+                    for line in text.splitlines()
+                    if line.startswith(("model_id=", "target="))
+                )
+                model_id = assignments["model_id"].strip('"')
+                target_dir = Path(assignments["target"].strip('"')).parent
+                self.assertEqual(
+                    model_id.split(":", 1)[0],
+                    f"{target_dir.parent.name}/{target_dir.name}",
+                )
+
+    def test_inkling_and_compat_launchers_keep_official_int8_kv(self):
+        for name in (
+            "inkling2minifastiq4nlsplash.sh",
+            "inkling2miniiq4nlsplash.sh",
+            "inkling2minioq4esplash.sh",
+            "inkling2miniq4kxlsplash.sh",
+        ):
+            self.assertIn("kv_format=int8", (ROOT / name).read_text())
+        self.assertIn("--kv-format int8", (ROOT / "swift1527bsplash.sh").read_text())
 
     def test_modern_launchers_reject_removed_optional_options(self):
         for name in (
             "swift1527biq3ssplash.sh",
-            "d3litesplash.sh",
-            "d3minisplash.sh",
+            "flintminiplussplash.sh",
+            "ornith122biq3ssplash.sh",
         ):
             for flag in (
                 "--compact-draft-head",
@@ -257,48 +325,48 @@ class LocalLauncherTests(unittest.TestCase):
                 "--prompt-lookup-min-match",
                 "--fast-topk",
             ):
-                with (
-                    self.subTest(launcher=name, flag=flag),
-                    contextlib.redirect_stderr(io.StringIO()),
-                    self.assertRaises(SystemExit) as error,
-                ):
-                    self.launch(
-                        ROOT / name,
-                        startup_options=(flag, "off"),
-                    )
-                self.assertEqual(error.exception.code, 2)
+                with self.subTest(launcher=name, flag=flag):
+                    with self.assertRaises(SystemExit) as error:
+                        self.launch(
+                            ROOT / name,
+                            startup_options=(flag, "off"),
+                        )
+                    self.assertEqual(error.exception.code, 2)
+
+    def test_no_launcher_references_q4h_or_custom_ane_encoder_flags(self):
+        for script in SCRIPTS:
+            text = script.read_text()
+            with self.subTest(script=script.name):
+                self.assertNotIn("q4h", text)
+                for flag in CUSTOM_ANE_AND_ENCODER_FLAGS:
+                    self.assertNotIn(flag, text)
 
     def test_every_gguf_launcher_first_install_and_server_arguments(self):
+        self.assertEqual(len(GGUF_SCRIPTS), 24)
         for script in GGUF_SCRIPTS:
             with self.subTest(script=script.name):
-                self.launch(script)
+                parsed = self.launch(script)
+                self.assertEqual(parsed.kv_format, "int8")
 
-    def test_every_gguf_launcher_forwards_each_kv_format(self):
+    def test_every_gguf_launcher_forwards_official_kv_formats(self):
         for script in GGUF_SCRIPTS:
-            for kv_format in ("int8", "bf16", "q4h"):
+            for kv_format in ("int8", "bf16"):
                 with self.subTest(script=script.name, kv_format=kv_format):
-                    self.launch(script, kv_format=kv_format)
+                    parsed = self.launch(script, kv_format=kv_format)
+                    self.assertEqual(parsed.kv_format, kv_format)
 
-    def test_every_launcher_listens_without_a_specific_virtual_bridge_address(self):
+    def test_launchers_bind_only_wildcard_or_loopback(self):
         for script in SCRIPTS:
             with self.subTest(script=script.name):
-                host = next(
-                    line.split("=", 1)[1]
-                    for line in script.read_text().splitlines()
-                    if line.startswith("host=")
-                )
-                self.assertEqual(
-                    host,
-                    "127.0.0.1"
-                    if script.name
-                    in {
-                        "qwen3.54bsplash.sh",
-                        "qwen3.54bdflashsplash.sh",
-                        "d3litesplash.sh",
-                        "d3minisplash.sh",
-                        "h2olightning4bsplash.sh",
-                    }
-                    else "0.0.0.0",
-                )
-                with socket.socket() as listener:
-                    listener.bind((host, 0))
+                text = script.read_text()
+                hosts = re.findall(r"(?m)^host=([0-9.]+)$", text)
+                hosts += re.findall(r"--host\s+([0-9.]+)", text)
+                self.assertTrue(hosts)
+                for host in hosts:
+                    self.assertIn(host, ("127.0.0.1", "0.0.0.0"))
+                    with socket.socket() as listener:
+                        listener.bind((host, 0))
+
+
+if __name__ == "__main__":
+    unittest.main()

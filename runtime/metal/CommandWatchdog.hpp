@@ -6,13 +6,8 @@
 
 namespace splash::metal {
 
-// Guarded by the backend's submission mutex. A completed GPU command stops
-// this clock even if its model ticket continues waiting for CPU work. A
-// command's deadline is a timeout after its last progress: its commit, and
-// then completed GPU buffers and each host step as its preceding GPU work
-// ends and as it returns. Every part must end within the timeout. An older
-// completion must not shorten the deadline set by later progress. Metal's
-// event-wait limit applies to external events and never spans a host step.
+// Guarded by the backend's submission mutex. The timeout counts from a command's last progress: its commit, or the
+// start or end of a host step. Nothing else bounds a host step, since no GPU wait spans one.
 class CommandWatchdog final {
 public:
   explicit CommandWatchdog(double timeoutSeconds)
@@ -25,7 +20,7 @@ public:
     deadlineSeconds_ = nowSeconds + timeoutSeconds_;
   }
   void progress(uint64_t sequence, double nowSeconds) noexcept {
-    if (sequence_ == sequence && nowSeconds + timeoutSeconds_ > deadlineSeconds_)
+    if (sequence_ == sequence)
       deadlineSeconds_ = nowSeconds + timeoutSeconds_;
   }
   void complete(uint64_t sequence) noexcept {

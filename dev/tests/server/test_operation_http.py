@@ -4,12 +4,8 @@ import threading
 import time
 from unittest import mock
 
-from dev.tests.server.test_d3 import config as d3_config
 from dev.tests.server.test_judgments import TURNS_TEMPLATE, byte_tokenizer
-from dev.tests.server.test_kev import KevTokenizer
-from dev.tests.server.test_kev import config as kev_config
 from dev.tests.server_fixtures import (
-    CharTokenizer,
     FakeRuntime,
     HarnessTestCase,
     Plan,
@@ -18,7 +14,6 @@ from dev.tests.server_fixtures import (
 from server import protocol as wire
 from server import runtime
 from server.dialects import scoring
-from server.modernbert import ModernBertScorer
 
 
 class OperationHttpTests(HarnessTestCase):
@@ -45,106 +40,6 @@ class OperationHttpTests(HarnessTestCase):
         self.assertFalse(runtime["prefill_capabilities"]["operation_tracking"])
         self.assertFalse(runtime["prefill_capabilities"]["chat_zero_budget"])
         self.assertFalse(runtime["prefill_capabilities"]["systemone_state"])
-
-    def test_runtime_capabilities_refuse_noncausal_decision_models(self):
-        for decision in (d3_config(),):
-            native = FakeRuntime()
-            harness = self.harness(
-                native,
-                tokenizer=CharTokenizer(),
-                max_context=8192,
-                decision_config=decision,
-                vision=False,
-            )
-            status, _, payload = harness.request("GET", "/v1/splash/runtime")
-            self.assertEqual(status, 200, payload)
-            caps = json.loads(payload)["prefill_capabilities"]
-            self.assertTrue(caps["operation_tracking"])
-            self.assertFalse(caps["chat_zero_budget"])
-            self.assertFalse(caps["systemone_state"])
-        harness.app.decision_scorer = object.__new__(ModernBertScorer)
-        status, _, payload = harness.request("GET", "/v1/splash/runtime")
-        self.assertEqual(status, 200, payload)
-        self.assertFalse(json.loads(payload)["prefill_capabilities"]["systemone_state"])
-
-    def test_runtime_capabilities_confirm_kev_state_prefix(self):
-        native = FakeRuntime()
-        harness = self.harness(
-            native,
-            tokenizer=KevTokenizer(),
-            max_context=8192,
-            decision_config=kev_config(),
-            vision=False,
-        )
-        status, _, payload = harness.request("GET", "/v1/splash/runtime")
-        self.assertEqual(status, 200, payload)
-        caps = json.loads(payload)["prefill_capabilities"]
-        self.assertFalse(caps["chat_zero_budget"])
-        self.assertTrue(caps["systemone_state"])
-
-    def test_tracked_kev_prefill_and_questions_share_actual_prefix(self):
-        native = FakeRuntime(Plan(reason="length"), Plan(logits=(0.0, 2.0)))
-        harness = self.harness(
-            native,
-            tokenizer=KevTokenizer(),
-            max_context=8192,
-            decision_config=kev_config(),
-            vision=False,
-        )
-        headers = {
-            "Content-Type": "application/json",
-            "X-Splash-Operation-ID": "kev-prefill",
-            "X-Splash-Operation-Token": "a" * 64,
-            "X-Splash-Service-Instance": harness.server.instance_id,
-            "X-Splash-Runtime-Generation": "1",
-            "X-Splash-Operation-Kind": "prefill",
-        }
-        body = {
-            "model": harness.app.model,
-            "state": "state material",
-            "prefill_only": True,
-        }
-        status, _, payload = harness.request(
-            "POST", "/v1/systemone", body, headers=headers
-        )
-        self.assertEqual(status, 200, payload)
-        body.pop("prefill_only")
-        body["questions"] = {"q": {"type": "noul"}}
-        headers["X-Splash-Operation-ID"] = "kev-consume"
-        headers["X-Splash-Operation-Kind"] = "consume"
-        status, _, payload = harness.request(
-            "POST", "/v1/systemone", body, headers=headers
-        )
-        self.assertEqual(status, 200, payload)
-        self.assertEqual(len(native.requests), 2)
-
-    def test_tracked_d3_normal_judgment_is_not_blocked(self):
-        native = FakeRuntime(Plan(logits=(0.0, 2.0)))
-        harness = self.harness(
-            native,
-            tokenizer=CharTokenizer(),
-            max_context=8192,
-            decision_config=d3_config(),
-            vision=False,
-        )
-        headers = {
-            "Content-Type": "application/json",
-            "X-Splash-Operation-ID": "d3-consume",
-            "X-Splash-Operation-Token": "a" * 64,
-            "X-Splash-Service-Instance": harness.server.instance_id,
-            "X-Splash-Runtime-Generation": "1",
-            "X-Splash-Operation-Kind": "consume",
-        }
-        body = {
-            "model": harness.app.model,
-            "state": "input",
-            "questions": {"q": {"type": "noul"}},
-        }
-        status, _, payload = harness.request(
-            "POST", "/v1/systemone", body, headers=headers
-        )
-        self.assertEqual(status, 200, payload)
-        self.assertEqual(len(native.requests), 1)
 
     def test_runtime_capabilities_refuse_question_dependent_prefix(self):
         template = TURNS_TEMPLATE.replace(

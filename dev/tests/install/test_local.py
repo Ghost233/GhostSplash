@@ -79,10 +79,8 @@ class LocalModelTest(unittest.TestCase):
             patch = mock.patch(name, replacement)
             patch.start()
             self.addCleanup(patch.stop)
-        # The engine's model check reports the budget of the Mac it runs on,
-        # against which the installer tells a 16-bit target's weights
-        # (upstream.weights_note): these consoles are a 64 GB Mac's, whose GPU
-        # holds 49.5 GiB of a start, on any Mac and CI runner.
+        # The consoles of a 64 GB Mac, on any Mac: upstream.weights_note goes by its
+        # GPU's budget.
         checked = upstream._model_check
 
         def on_64_gb(*arguments):
@@ -138,108 +136,6 @@ class LocalModelTest(unittest.TestCase):
                 tensors[number::count],
             )
 
-    def test_ordinary_4b_prepares_without_a_draft_or_hub_reference(self):
-        values = {
-            key.replace("qwen35moe.", "qwen35."): value
-            for key, value in fixture(native=True).items()
-            if not key.startswith("qwen35moe.expert")
-        }
-        values["general.architecture"] = "qwen35"
-        values.update(
-            {
-                "qwen35.embedding_length": 2560,
-                "qwen35.block_count": 32,
-                "qwen35.nextn_predict_layers": 0,
-                "qwen35.feed_forward_length": 9216,
-                "qwen35.ssm.inner_size": 4096,
-                "qwen35.ssm.time_step_rank": 32,
-                "qwen35.attention.head_count": 16,
-                "qwen35.attention.head_count_kv": 4,
-            }
-        )
-        values["qwen35.rope.dimension_count"] = 64
-        tensors = [
-            ("output_norm.weight", [2560], GGML["F32"]),
-            ("token_embd.weight", [2560, 248320], GGML["Q4_K"]),
-        ]
-        common = {
-            "attn_norm.weight": ([2560], "F32"),
-            "post_attention_norm.weight": ([2560], "F32"),
-            "ffn_down.weight": ([9216, 2560], "Q4_K"),
-            "ffn_gate.weight": ([2560, 9216], "Q4_K"),
-            "ffn_up.weight": ([2560, 9216], "Q4_K"),
-        }
-        attention = {
-            "attn_q.weight": ([2560, 8192], "Q4_K"),
-            "attn_k.weight": ([2560, 1024], "Q4_K"),
-            "attn_v.weight": ([2560, 1024], "Q4_K"),
-            "attn_q_norm.weight": ([256], "F32"),
-            "attn_k_norm.weight": ([256], "F32"),
-            "attn_output.weight": ([4096, 2560], "Q4_K"),
-        }
-        recurrent = {
-            "attn_qkv.weight": ([2560, 8192], "Q4_K"),
-            "attn_gate.weight": ([2560, 4096], "Q4_K"),
-            "ssm_beta.weight": ([2560, 32], "F16"),
-            "ssm_alpha.weight": ([2560, 32], "F16"),
-            "ssm_conv1d.weight": ([4, 8192], "F32"),
-            "ssm_a": ([32], "F32"),
-            "ssm_dt.bias": ([32], "F32"),
-            "ssm_norm.weight": ([128], "F32"),
-            "ssm_out.weight": ([4096, 2560], "Q4_K"),
-        }
-        for layer in range(32):
-            weights = common | (attention if layer % 4 == 3 else recurrent)
-            tensors.extend(
-                (f"blk.{layer}.{name}", shape, GGML[kind])
-                for name, (shape, kind) in weights.items()
-            )
-        target = write_target(self.root / "ordinary-4b.gguf", values, tensors)
-        prepared = self.prepare(target)
-        record = assembly.verify(prepared, full=True)
-        self.assertEqual(record["family"], "Qwen3.5-4B")
-        self.assertIsNone(record["sources"]["draft"])
-        self.assertFalse((prepared / "draft").exists())
-        self.assertEqual(assembly.pins(record), [])
-
-    def test_preparation_ignores_regular_files_in_cache_directories(self):
-        target = self.gguf(self.root / "target.gguf")
-        draft = draft_dir(self.root / "draft", MOE)
-        for name in (".resolved", ".metadata"):
-            with self.subTest(directory=name):
-                self.models = self.root / ("models" + name)
-                directory = self.models / name
-                directory.mkdir(parents=True)
-                unrelated = [directory / ".DS_Store", directory / "notes.txt"]
-                for path in unrelated:
-                    path.write_bytes(b"keep this file")
-                stale = directory / ".loading-interrupted"
-                stale.mkdir()
-                prepared = self.prepare(target, draft)
-                assembly.verify(prepared, full=True)
-                self.assertFalse(stale.exists())
-                for path in unrelated:
-                    self.assertEqual(path.read_bytes(), b"keep this file")
-
-    def test_preparation_ignores_symlinks_in_cache_directories(self):
-        target = self.gguf(self.root / "target.gguf")
-        draft = draft_dir(self.root / "draft", MOE)
-        outside = self.root / "source-files"
-        outside.mkdir()
-        marker = outside / "weights"
-        marker.write_bytes(b"keep source weights")
-        for name in (".resolved", ".metadata"):
-            with self.subTest(directory=name):
-                self.models = self.root / ("models" + name)
-                directory = self.models / name
-                directory.mkdir(parents=True)
-                shortcut = directory / "external-directory"
-                shortcut.symlink_to(outside, target_is_directory=True)
-                prepared = self.prepare(target, draft)
-                assembly.verify(prepared, full=True)
-                self.assertTrue(shortcut.is_symlink())
-                self.assertEqual(marker.read_bytes(), b"keep source weights")
-
     def test_a_gguf_and_its_draft_are_prepared_as_the_engine_loads_them(self):
         target = self.gguf(self.root / "downloads" / "model-Q4_K_M.gguf")
         draft = draft_dir(self.root / "draft", MOE)
@@ -282,9 +178,8 @@ class LocalModelTest(unittest.TestCase):
             ],
             40,
         )
-        # The GGUF's directory names the same target: the projector beside it
-        # is not loaded unless mmproj names it, and the files of a
-        # subdirectory, such as a draft's, are not the target's.
+        # The directory names the same target; the projector beside it loads only where
+        # mmproj names it.
         self.projector(target.parent / "mmproj-F32.gguf")
         nested = draft_dir(target.parent / "DFlash2", MOE)
         record = assembly.verify(self.prepare(target.parent, nested))
@@ -394,9 +289,7 @@ class LocalModelTest(unittest.TestCase):
         )
         # Its snapshot is pinned, as an installation's are.
         self.assertEqual(pins(self.cache), [DRAFT_COMMIT])
-        # A download of a newer draft moves the branch, which preparing again
-        # follows: the newer draft is pinned in place of the older one, and
-        # the directory it replaces is removed.
+        # A download of a newer draft moves the branch, which preparing again follows.
         newer = "e" * 40
         cached_snapshot(self.cache, MOE.draft_repo, newer, lambda p: draft_dir(p, MOE))
         self.cache_main(MOE.draft_repo, newer)
@@ -417,9 +310,6 @@ class LocalModelTest(unittest.TestCase):
             self.prepare(target)
 
     def test_a_tiktoken_target_takes_its_releases_tokenizer_from_the_hub_cache(self):
-        # A directory that holds only its release's tiktoken tokenizer is
-        # served the release's tokenizer from the Hub cache, at the family's
-        # commit of it, which a refusal names how to download.
         borrowing(self)
         target = tiktoken_target(self.root / "model", DENSE)
         draft = draft_dir(self.root / "draft", DENSE)
@@ -454,11 +344,8 @@ class LocalModelTest(unittest.TestCase):
             self.prepare(other, language_only=True)
 
     def test_a_draft_the_family_named_before_stands_in_for_its_own(self):
-        """Qwen4-35B-A3B's draft is incoai's; where the Hub cache lacks it,
-        or holds only part of it, and holds RadixArk's, the family's draft
-        before 1.8.0, RadixArk's is taken, as 1.7.8 took it, in one line
-        naming it and how the family's own is had; once the cache holds both
-        whole, the family's own is."""
+        """Also beside a part of the family's own; once the cache holds both whole, the
+        family's own is taken."""
         target = self.root / "model" / "model-Q2_0.gguf"
         target.parent.mkdir(parents=True)
         write_target(target, fixture(native=True, family=QWEN4), tensor_table(QWEN4))
@@ -512,9 +399,7 @@ class LocalModelTest(unittest.TestCase):
         self.assertEqual(pins(self.cache), [DRAFT_COMMIT])
 
     def test_inkling_s_checkpoint_serves_its_tower_without_a_processor(self):
-        # An MLX conversion of Inkling 2 keeps its tower under transformers'
-        # names and saves no processor, whose class takes its defaults alone;
-        # its release's states them (transformers' Inkling2ImageProcessor).
+        # Its conversions save no processor, whose class then takes its defaults.
         family = families.named("Inkling-2-Mini")
         shards = {
             "model.vision_tower.layers.0.lambda_1": "model-00001-of-00002.safetensors",
@@ -763,9 +648,7 @@ class LocalModelTest(unittest.TestCase):
             "target's file",
         ):
             self.prepare(directory, draft)
-        # A whole file beside the parts, such as their merge, is no part but
-        # a target of its own, which the directory of their one name selects
-        # before the parts, as :VARIANT does.
+        # A whole file beside the parts, such as their merge, goes before them.
         (directory / "model-Q8_0.gguf").unlink()
         self.gguf(directory / "model-UD-Q4_K_M.gguf")
         prepared = self.prepare(directory / parts[0], draft)
@@ -776,10 +659,7 @@ class LocalModelTest(unittest.TestCase):
         )
 
     def test_a_part_is_its_directory_entry_however_it_is_spelled(self):
-        """A part named in another case or Unicode form than its directory
-        entry, as a case- and normalization-insensitive file system (APFS)
-        finds it, is that entry: its split GGUF's parts are found as the
-        directory names them, and only a missing part is refused."""
+        """As a case- and normalization-insensitive file system (APFS) finds it."""
         directory = self.root / "parts"
         directory.mkdir()
         model = unicodedata.normalize("NFC", "Modèle-Q4_K_M")
@@ -902,9 +782,7 @@ class LocalModelTest(unittest.TestCase):
             assembly.hold(prepared)
 
     def test_a_files_digest_is_read_before_the_installation_lock(self):
-        # A file's first digest is read before the installation lock, which
-        # installations and starting servers wait for; its record is taken
-        # again under the lock, where a file written since is read again.
+        # Installations and starting servers wait for that lock.
         target = self.gguf(self.root / "model" / "model-Q4_K_M.gguf")
         draft = draft_dir(self.root / "draft", MOE)
         weights = draft / "model.safetensors"

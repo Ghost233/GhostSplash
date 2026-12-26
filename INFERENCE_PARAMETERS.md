@@ -1,4 +1,6 @@
-# Qwen 推理参数复用记录
+# Qwen 推理参数历史记录
+
+> 这些参数对应 2026 年 10 月的实验版本。当前版本请参考 [服务参数](docs/server.md) 和启动器，旧版 Q4H、4B、强制 INT8 激活和手动 ANE 参数已移除。
 
 ## 适用范围和版本
 
@@ -69,9 +71,6 @@ FFN 缓存实验的 `quantized` 模式目前只允许 Qwen3.5-4B。更换模型�
 
 | 参数 | 选定值 | 含义和依据 |
 | --- | --- | --- |
-| FFN 权重模式 | `quantized` | 保留量化权重，常驻 FFN FP16 缓存为 0 |
-| FFN 算子变体 | `baseline` | 使用通过数值和长轨迹验证的路径 |
-| FFN 缓存预算 | `0` | 不创建全量或限额 FP16 副本 |
 | KV 格式 | `q4h` | Q4H KV 缓存 |
 | ANE | 开启 | 复用时检查实际执行状态 |
 | ANE share | `0.5` | ANE 承担的 FFN 中间通道比例 |
@@ -103,7 +102,6 @@ compact 的容量由代码计算，当前词表下为 98,304 行：98,048 个固
 | 采样 | `temperature=0`，greedy |
 | EOS | `ignore_eos=true`，只为保证测试实际输出长度 |
 | 前缀缓存 | `cold_requests=true`，测试请求使用冷前缀 |
-| 阶段 profiling | `ffn_stage_profile=false`，与正式速度对照分开 |
 | 性能预热 | 2,048 行 prefill、并发 1 的 decode，各 1 次；不计入请求耗时 |
 
 `prefillTokenBudget` 的当前编译值为 2,048。调整 `tail_prefill_splits` 不会把这个预算改成 16。
@@ -130,7 +128,7 @@ compact 还需要 `--compact-draft-ranking FILE`。未设置时，引擎读取�
 
 这个文件只按输入 token 频率排序，其余 ID 按升序排列，没有使用预期输出。
 它用于本次实验，不是生产语料排名，也不能跨模型复用。
-生产排名的生成方法见 [可选功能说明](dev/benchmarks/docs/optional-features.md#排名文件)。
+生产排名的历史生成说明原见已移除的可选功能说明文档（原 `optional-features.md`）。
 
 矩阵测试入口读取下面的 `job.parameters`。改变输出长度时，只替换 `output_tokens`。
 
@@ -151,25 +149,16 @@ compact 还需要 `--compact-draft-ranking FILE`。未设置时，引擎读取�
   "memory_budget_bytes": 34359738368,
   "temperature": 0,
   "ignore_eos": true,
-  "cold_requests": true,
-  "ffn_weight_mode": "quantized",
-  "ffn_prefill_variant": "baseline",
-  "ffn_cache_budget_bytes": 0,
-  "ffn_stage_profile": false
+  "cold_requests": true
 }
 ```
 
 这是完整 payload 中的参数对象。驱动还要提供 `model_root`、`metallib`、源码与权重身份、实际输入 token ID 和事实断言。
-原生入口为 [qwen4b_matrix_native.mm](dev/benchmarks/qwen4b_matrix_native.mm)，正确性驱动为 [qwen_optional_features.py](dev/benchmarks/qwen_optional_features.py)。
+原生入口为 [qwen4b_matrix_native.mm](dev/benchmarks/qwen4b_matrix_native.mm)（原正确性驱动脚本 `qwen_optional_features.py` 已移除）。
 
 普通 `serve-native` 支持功能启动参数、`--kv-format q4h` 和 `--ane on|off`。
-正式服务可用 `--experimental-quantized-ffn on` 启用 `quantized / baseline`，仅支持普通生成的 Qwen3.5-4B，可带 Standard DFlash 或不带 drafter。
-默认 `off` 保留原 FFN 缓存策略，不创建新的环境变量。27B、MoE、Kev 和编码器模型拒绝开启此实验。
-开关同时用于内存预算和权重加载，Ready 后核对 `startup_features.experimental_quantized_ffn=true`、`ffn_cache_bytes=0`。
-限额缓存、自定义 FFN 算子变体和历史 splits 仍需测试入口；这个开关不修改 ANE、KV 或 drafter 设置。
-`--decode-share` 设置引擎调度份额，不能用它设置 ANE share。
-正式启动流程将此开关传入 `RuntimeResourcesConfig.ffnLoading`。
-固定 ANE 参数需设置 `RuntimeResourcesConfig.aneFfn`，历史 splits 还要接入对应规划。
+`--decode-share` 设置引擎调度份额。
+矩阵测试入口通过 `RuntimeResourcesConfig.aneFfn` 设置固定 ANE 参数。历史 splits 还要接入对应规划。
 配置完成后核对实际路径。
 本次只记录选定参数。代码中的三个可选功能默认仍关闭。
 
@@ -177,7 +166,7 @@ compact 还需要 `--compact-draft-ranking FILE`。未设置时，引擎读取�
 
 4B 的量化 FFN + lookup 实测 Metal 峰值约 5.477 GiB。开启 compact 后约 5.672 GiB，增加约 199 MiB。
 全量 FFN FP16 缓存增加 4.21875 GiB。但本次 ANE 配置下，两种缓存模式的请求 FFN kernel 和提交次数完全相同，半精度缓存计算调用为 0。
-因此，当前配置保留 `quantized`。完整缓存的速度差不能解释为缓存算子加速。
+上述基准采用 `quantized`。
 
 compact 缩小草稿输出头的候选词表，target 保留完整词表。选中行保留原量化编码和 scale。
 lookup 命中时跳过本轮 drafter，包括 compact head。compact 收益取决于剩余草稿轮数和候选排名。
@@ -198,7 +187,7 @@ Swift 27B 的实际输出头是 Q4_K，实测额外缓冲为 270.375 MiB，不�
 
 ## 验证证据和再次复用
 
-当前提交的独立准确性复测已通过：96 个真实 FFN 矩阵、480 项数值检查、39 种 compact 格式、采样开关和 19 组真实模型运行。
+当时的独立准确性复测覆盖 96 个真实 FFN 矩阵、480 项数值检查、39 种 compact 格式、采样开关和 19 组真实模型运行。
 32K 输入、512／2,048 输出下，各开关与全关逐 token 一致。全量 FP16 缓存与量化模式也逐 token 一致。
 实际 ANE、事实、输出长度和内存断言均通过。Q4_K group-scale 候选没有启用。
 
@@ -214,7 +203,7 @@ Swift 27B 的实际输出头是 Q4_K，实测额外缓冲为 270.375 MiB，不�
 2048 输出的 lookup 关闭组有 3／4 个样本检测到其他活动推理，按用户授权保留为诊断数据。
 这些结果不能当作隔离环境下的稳定性能上限。
 
-`build/` 产物不随 Git 提交保存。干净 checkout 上缺少这些文件时，按 [FFN 实验说明](dev/benchmarks/docs/qwen4b-ffn-cache.md)重新准备输入和构建，按 [可选功能说明](dev/benchmarks/docs/optional-features.md)重验。
+`build/` 产物不随 Git 提交保存。原可选功能文档对应的 `--prompt-lookup`、`--prompt-lookup-min-match`、`--fast-topk` 开关已移除（现行服务复用上游内置 `LookupIndex` 3..64 token 查找与通用采样路径）。
 换源码、权重、设备或排名文件后，先核对身份，再跑算子数值、短输入和 32K 长轨迹检查。
 记录首次 token 分歧，保持原校验标准。性能对照使用新的结果目录，避免覆盖历史证据。
 

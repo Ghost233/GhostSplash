@@ -2,8 +2,8 @@
 set -eu
 
 # Local MLX affine 4-bit Qwen3.8 27B, text only, with the compatible converted Qwen3.8-27B DFlash2.
-model_dir=/Users/ghost233/.lmstudio/models/mlx-community/Qwen3.8-27B-4bit
-draft_gguf=/Users/ghost233/.lmstudio/models/IsValorum/Qwen3.8-27B-EfficientThink-VAL-APEX-I-MiniPlus-V2.1-GGUF/dflash2-qwen38-27b-Q4_K_M.gguf
+model_dir=${HOME}/.lmstudio/models/mlx-community/Qwen3.8-27B-4bit
+draft_gguf=${HOME}/.lmstudio/models/IsValorum/Qwen3.8-27B-EfficientThink-VAL-APEX-I-MiniPlus-V2.1-GGUF/dflash2-qwen38-27b-Q4_K_M.gguf
 model_id=mlx-community/Qwen3.8-27B-4bit
 host=0.0.0.0
 port=8010

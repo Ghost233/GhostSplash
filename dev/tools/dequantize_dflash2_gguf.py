@@ -71,7 +71,9 @@ def draft_config(source, target):
         raise ValueError("DFlash2 requires all sliding layers")
     heads = (config["num_attention_heads"], config["num_key_value_heads"])
     if causal and (architecture != "qwen4exp" or heads != (16, 2)):
-        raise ValueError("causal conversion requires Qwen4 with 16 query heads and 2 KV heads")
+        raise ValueError(
+            "causal conversion requires Qwen4 with 16 query heads and 2 KV heads"
+        )
     flash = {
         name: source.positive("dflash." + name)
         for name in (

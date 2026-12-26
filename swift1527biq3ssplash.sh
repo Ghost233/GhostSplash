@@ -2,7 +2,7 @@
 set -eu
 
 # Swift 1.5 27B GSQ RCO mixed GGUF weights, text only, matching DFlash2 draft.
-model_dir=/Users/ghost233/.lmstudio/models/ukisai/Swift-1.5-Qwen3.8-27B-GSQ-RCO-GGUF
+model_dir=${HOME}/.lmstudio/models/ukisai/Swift-1.5-Qwen3.8-27B-GSQ-RCO-GGUF
 model_id=ukisai/Swift-1.5-Qwen3.8-27B-GSQ-RCO-GGUF:IQ3_S-mtp
 host=0.0.0.0
 port=8004
@@ -20,7 +20,7 @@ fi
 
 unset SPLASH_API_KEY
 exec "$python" -u - "$repo" "$model_dir" "$model_id" "$host" "$port" \
-    "$max_context" "$max_memory" "$max_cache_disk" "$queue_size" "q4h" "$binary" "$@" <<'PY'
+    "$max_context" "$max_memory" "$max_cache_disk" "$queue_size" "int8" "$binary" "$@" <<'PY'
 import argparse
 import os
 import socket
@@ -36,8 +36,8 @@ from server import serve_options
 
 parser = argparse.ArgumentParser(
     prog="swift1527biq3ssplash.sh", description="Swift 1.5 27B GSQ RCO launcher",
-    epilog="Swift defaults: context=262144, KV=q4h, queue=1, memory=40G, "
-           "lookup=on, compact=off, fast-topk=off, ANE power recovery/reference=off.",
+    epilog="Swift defaults: context=262144, KV=int8, queue=1, memory=40G, "
+           "ANE power recovery/reference=off.",
 )
 parser.add_argument("--port", type=int, default=int(port))
 parser.add_argument("--binary", default=binary)
@@ -47,8 +47,6 @@ parser.set_defaults(
     max_memory=serve_options.parse_max_memory(memory),
     max_cache_disk=serve_options.parse_max_cache_disk(cache_disk),
     queue_size=int(queue), kv_format=kv_format, no_webui=True,
-    prompt_lookup="on", compact_draft_head="off", fast_topk="off",
-    experimental_quantized_ffn="off",  # The FP16 cache experiment is 4B-only.
 )
 args = parser.parse_args(sys.argv[12:])
 serve_options.check_serve_arguments(parser, args)

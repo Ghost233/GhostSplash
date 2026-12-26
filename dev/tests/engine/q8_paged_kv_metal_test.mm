@@ -1,6 +1,5 @@
 #import <Foundation/Foundation.h>
 #import <Metal/Metal.h>
-#include "metal/PipelineObservation.hpp"
 
 #include "Q8PageFormatReference.hpp"
 
@@ -33,7 +32,6 @@ id<MTLComputePipelineState> pipeline(id<MTLDevice> device,
     id<MTLFunction> function = [library newFunctionWithName:functionName];
     if (!function) throw std::runtime_error(std::string("missing kernel: ") + name);
     NSError *error = nil;
-    splash::metal::PipelineObservation observation(name);
     id<MTLComputePipelineState> result =
         [device newComputePipelineStateWithFunction:function error:&error];
     if (!result) {
@@ -123,10 +121,8 @@ void run(const char *libraryPath) {
                 BFloat16Bits valueBits = floatToBFloat16(value);
                 logicalKeys[logical] = bfloat16ToFloat(keyBits);
                 logicalValues[logical] = bfloat16ToFloat(valueBits);
-                physicalKeys[splash_kv_key_element(head, token, dimension)] =
-                    keyBits;
-                physicalValues[splash_kv_value_element(head, token, dimension)] =
-                    valueBits;
+                physicalKeys[splash_kv_key_element(head, token, dimension, kHeadDimension)] = keyBits;
+                physicalValues[splash_kv_value_element(head, token, dimension, kHeadDimension)] = valueBits;
             }
         }
     }
@@ -224,9 +220,9 @@ void run(const char *libraryPath) {
                 expectedLogicalKeys[logical] = key;
                 expectedLogicalValues[logical] = value;
                 expectedPhysicalKeys[
-                    splash_kv_key_element(head, token, dimension)] = key;
+                    splash_kv_key_element(head, token, dimension, kHeadDimension)] = key;
                 expectedPhysicalValues[
-                    splash_kv_value_element(head, token, dimension)] = value;
+                    splash_kv_value_element(head, token, dimension, kHeadDimension)] = value;
             }
         }
     }
@@ -239,15 +235,14 @@ void run(const char *libraryPath) {
     requireEqual(logicalGatherValues.contents, expectedLogicalValues.data(),
                  logicalGatherValues.length, "gathered logical values");
 
-    // A uniform tensor checks exact CPU/Metal agreement for the common
-    // per-token/head scale and saturation path.
+    // A uniform tensor, whose scale and saturation the CPU and Metal agree on exactly.
     std::fill(logicalValues.begin(), logicalValues.end(), 1.0f);
     std::fill(physicalValues.begin(), physicalValues.end(), BFloat16Bits{0});
     for (uint32_t token = 0; token < validTokens; ++token) {
         for (uint32_t head = 0; head < kKvHeads; ++head) {
             for (uint32_t dimension = 0; dimension < kHeadDimension;
                  ++dimension) {
-                physicalValues[splash_kv_value_element(head, token, dimension)] =
+                physicalValues[splash_kv_value_element(head, token, dimension, kHeadDimension)] =
                     floatToBFloat16(1.0f);
             }
         }

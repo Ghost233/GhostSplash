@@ -3,13 +3,14 @@ production is server/protocol.py."""
 
 import array
 import json
+import os
 import struct
 from dataclasses import replace
 
 from server import protocol as wire
 
 _HEADER = struct.Struct("<4sHHQ")
-_REQUEST = struct.Struct("<QBBQQIIIffIffffQIIIQQIIIII")
+_REQUEST = struct.Struct("<QBBQQIIIffIffffQIIIQQIIIIII16s")
 _IMAGE_SPAN = struct.Struct("<IIIIIIQQ")
 _MASK_RESPONSE = struct.Struct("<QQII")
 _ID = struct.Struct("<Q")
@@ -69,7 +70,7 @@ def _event_payload(event: wire.EngineEvent) -> tuple[wire.FrameType, bytes]:
             )
         case wire.ReadyEvent():
             return wire.FrameType.READY, struct.pack(
-                f"<IIBIII{len(event.stop_token_ids)}I",
+                f"<IIBIII{len(event.stop_token_ids)}I{len(os.fsencode(event.replies_file or ''))}s",
                 event.max_concurrent_requests,
                 event.max_context_tokens,
                 event.vision,
@@ -77,6 +78,7 @@ def _event_payload(event: wire.EngineEvent) -> tuple[wire.FrameType, bytes]:
                 event.mask_rows,
                 len(event.stop_token_ids),
                 *event.stop_token_ids,
+                os.fsencode(event.replies_file or ""),
             )
         case wire.StartFailedEvent():
             return wire.FrameType.START_FAILED, struct.pack(
@@ -185,7 +187,7 @@ def _words(payload: bytes, offset: int, count: int) -> tuple[int, ...]:
 # The request flag whose frame ends with its spans' frame counts
 # (server/protocol.py _SPAN_FRAMES); a span of two frames is a video's group,
 # pooled 2x2 by the one tower that takes them, Muse Glimmer's.
-_SPAN_FRAMES = 1 << 9
+_SPAN_FRAMES = 1 << 5
 _VIDEO_POOL = 2
 
 
@@ -211,6 +213,8 @@ def _decode_request(payload: bytes, patch: int) -> wire.RequestFrame:
         thinking_also_ends,
         head_tokens,
         thinking_start_count,
+        call_tag,
+        call_mark,
     ) = _REQUEST.unpack_from(payload)
     offset = _REQUEST.size
     prompt = array.array("I", payload[offset : offset + 4 * prompt_count])
@@ -243,15 +247,16 @@ def _decode_request(payload: bytes, patch: int) -> wire.RequestFrame:
     spans = tuple(spans)
     offset += _IMAGE_SPAN.size * span_count
     scores = _words(payload, offset, score_count)
-    offset += 4 * score_count
-    thinking_end = _words(payload, offset, thinking_end_count)
-    offset += 4 * thinking_end_count
-    thinking_start = _words(payload, offset, thinking_start_count)
-    offset += 4 * thinking_start_count
+    thinking_end = _words(payload, offset + 4 * score_count, thinking_end_count)
+    thinking_start = _words(
+        payload,
+        offset + 4 * (score_count + thinking_end_count),
+        thinking_start_count,
+    )
     if flags & _SPAN_FRAMES:
         counts = _words(
             payload,
-            offset,
+            offset + 4 * (score_count + thinking_end_count + thinking_start_count),
             span_count,
         )
         spans = tuple(
@@ -259,10 +264,6 @@ def _decode_request(payload: bytes, patch: int) -> wire.RequestFrame:
             for span, count in zip(spans, counts, strict=True)
         )
         flags &= ~_SPAN_FRAMES
-        offset += 4 * span_count
-    readouts = ()
-    if flags & wire.RequestFlag.INLINE_READOUTS:
-        readouts = _words(payload, offset, (len(payload) - offset) // 4)
     return wire.RequestFrame(
         request_id,
         wire.RequestPriority(priority),
@@ -283,8 +284,8 @@ def _decode_request(payload: bytes, patch: int) -> wire.RequestFrame:
         else wire.ThinkingBudget(
             thinking_tokens, thinking_end, thinking_also_ends, thinking_start
         ),
-        readout_positions=readouts,
-        head_tokens=head_tokens,
+        head_tokens,
+        (call_tag, *_words(call_mark, 0, 4)),
     )
 
 

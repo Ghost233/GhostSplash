@@ -15,9 +15,7 @@ std::vector<std::filesystem::path> findTargetGgufs(const std::filesystem::path &
   if (error) throw GgufError("cannot list target directory: " + directory.string());
   if (found.empty()) throw GgufError("target directory holds no GGUF: " + directory.string());
   if (found.size() == 1) return found;
-  // A split GGUF is the parts of one name, NAME-0000K-of-0000N.gguf, K = 1..N,
-  // as the installer holds it (upstream.split_order); any other second file is
-  // an error. Of one name, name order is split order.
+  // A split GGUF is NAME-0000K-of-0000N.gguf, K = 1..N, so name order is split order.
   std::sort(found.begin(), found.end());
   const std::regex part(R"((.*)-(\d{5})-of-(\d{5})\.gguf)");
   const std::string notSplit =
@@ -49,20 +47,18 @@ std::vector<std::filesystem::path> findTargetGgufs(const std::filesystem::path &
 GgufTargetLoader::GgufTargetLoader(metal::MetalBackend &backend, WeightImages &images,
                                    const std::vector<std::filesystem::path> &paths, const GgufTargetPlan &plan,
                                    SparseRowStoreOptions table, ExpertStoreOptions experts,
-                                   std::span<const uint32_t> headTokens, gguf::Float16Weights weights)
-    : GgufTargetLoader(backend, images, std::make_shared<Planned>(paths), plan, std::move(table), experts, headTokens,
-                       weights) {}
+                                   gguf::Float16Weights weights)
+    : GgufTargetLoader(backend, images, std::make_shared<Planned>(paths), plan, std::move(table), experts, weights) {}
 
 GgufTargetLoader::GgufTargetLoader(metal::MetalBackend &backend, WeightImages &images,
                                    std::shared_ptr<Planned> planned, const GgufTargetPlan &plan,
                                    SparseRowStoreOptions table, ExpertStoreOptions experts,
-                                   std::span<const uint32_t> headTokens, gguf::Float16Weights weights)
+                                   gguf::Float16Weights weights)
     : TargetImages(backend, images, std::shared_ptr<std::vector<gguf::Image>>(planned, &planned->images),
                    [planned] { planned->source.checkUnchanged(); }, plan.layerImages, plan.firstMoeLayer,
                    std::move(table), experts, weights),
       planned_(std::move(planned)) {
-  gguf::PlanOptions options = readingValues(planOptions());
-  options.headTokens = headTokens;
+  const gguf::PlanOptions options = readingValues(planOptions());
   planned_->images = plan.images(planned_->source.file(), options);
 }
 
@@ -71,7 +67,6 @@ std::optional<TargetImages::StreamedTable> GgufTargetLoader::streamTable() const
   if (!plan || !plan->streamedRows) return std::nullopt;
   const gguf::StreamedRows &rows = *plan->streamedRows;
   const WeightSource &source = file().source(rows.file);
-  // The file the metadata was parsed from, unwritten since.
   source.checkUnchanged();
   const SparseRowTable table{rows.tensor, rows.rows, rows.rowBytes, rows.offset};
   return StreamedTable{

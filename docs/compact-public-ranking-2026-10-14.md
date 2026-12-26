@@ -5,8 +5,8 @@ Compact 已改为默认关闭、显式开启并指定公共文件。排名不再
 
 ## 文件与开启方法
 
-公共文件：[qwen35-248320-dev-seed.splash](../compact-rankings/qwen35-248320-dev-seed.splash)。
-人工参考信息：[qwen35-248320-dev-seed.json](../compact-rankings/qwen35-248320-dev-seed.json)。
+公共文件：`compact-rankings/qwen35-248320-dev-seed.splash`（已随 Compact Draft Head 功能移除）。
+人工参考信息：`compact-rankings/qwen35-248320-dev-seed.json`（已移除）。
 来源是仍然存在的 Saluki 旧排名。取消的是启动器默认路径，旧文件及原始报告没有删除。
 导出后 token 顺序完全一致。Saluki 与 MiniPlus 的派生 tokenizer SHA-256 一致，此信息只用于人工选择。
 

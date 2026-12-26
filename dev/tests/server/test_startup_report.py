@@ -29,7 +29,6 @@ class StartupReportTests(unittest.TestCase):
         text = "\n".join(startup_report.configuration_lines(args))
         self.assertIn("--api-key = on (redacted)", text)
         self.assertNotIn("private-secret", text)
-        self.assertIn("--ane-ffn-share = auto", text)
         self.assertIn("--binary = splash", text)
         self.assertIn("--max-memory = auto", text)
         self.assertIn("--expert-memory = auto", text)
@@ -44,7 +43,7 @@ class StartupReportTests(unittest.TestCase):
         for option in SERVE_OPTIONS:
             self.assertEqual(text.count(option.flag + " = "), 1)
 
-    def test_actual_status_distinguishes_backoff_and_invalid_reference(self):
+    def test_actual_status_reports_ane_fallback_and_draft(self):
         status = {
             "ready": True,
             "ane_ffn": {
@@ -52,15 +51,6 @@ class StartupReportTests(unittest.TestCase):
                 "share": 0.4118,
                 "minimum_rows": 512,
                 "reason": "evaluation timed out",
-                "recovery": {
-                    "enabled": True,
-                    "phase": "unavailable",
-                    "reason": "no reference",
-                },
-                "power_reference": {
-                    "valid": False,
-                    "reason": "background power too high",
-                },
             },
             "startup_features": {
                 "drafter": "dflash2",
@@ -76,9 +66,6 @@ class StartupReportTests(unittest.TestCase):
         text = "\n".join(startup_report.effective_lines(status, readiness))
         self.assertIn("ANE = fallback", text)
         self.assertIn("evaluation timed out", text)
-        self.assertIn("ANE power reference = unavailable", text)
-        self.assertIn("background power too high", text)
-        self.assertIn("ANE recovery = unavailable", text)
         self.assertIn("Drafter = on; kind=dflash2; layers=5; block=8; tokens=7", text)
         self.assertNotIn("Prompt lookup", text)
         self.assertNotIn("Fast top-k", text)
@@ -92,17 +79,9 @@ class StartupReportTests(unittest.TestCase):
                 text = "\n".join(startup_report.effective_lines(status, readiness))
                 self.assertIn("ANE = unknown", text)
                 self.assertIn("Drafter = unknown", text)
-                self.assertIn("FFN FP16 cache = unknown bytes", text)
+                self.assertNotIn("FFN FP16 cache", text)
                 self.assertIn("Context = 8192", text)
                 self.assertIn("Vision = on", text)
-
-    def test_startup_report_includes_ffn_cache_size(self):
-        readiness = SimpleNamespace(
-            max_context_tokens=8192, max_concurrent_requests=1, vision=False
-        )
-        status = {"ready": True, "startup_features": {"ffn_cache_bytes": 4529848320}}
-        text = "\n".join(startup_report.effective_lines(status, readiness))
-        self.assertIn("FFN FP16 cache = 4529848320 bytes", text)
 
     def test_log_values_cannot_inject_additional_lines(self):
         text = "\n".join(
@@ -123,24 +102,3 @@ class StartupReportTests(unittest.TestCase):
         self.assertIn("later stages unconfirmed", line)
         self.assertNotIn("private-key", line)
         self.assertNotIn("\n", line)
-
-    def test_absolute_power_recovery_does_not_require_valid_relative_reference(self):
-        status = {
-            "ready": True,
-            "ane_ffn": {
-                "state": "split",
-                "power_reference": {"valid": False},
-                "recovery": {"enabled": True, "phase": "running"},
-            },
-        }
-        ready = SimpleNamespace(
-            max_context_tokens=8192, max_concurrent_requests=1, vision=False
-        )
-        absolute = "\n".join(startup_report.effective_lines(status, ready, main_args()))
-        relative = "\n".join(
-            startup_report.effective_lines(
-                status, ready, main_args(ane_recovery_max_power_percent=20)
-            )
-        )
-        self.assertIn("ANE recovery = on", absolute)
-        self.assertIn("ANE recovery = unavailable", relative)

@@ -21,27 +21,20 @@
 # OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 # SOFTWARE.
 
-"""Finite-option scoring: Splash's /v1/judgments and TypeSafe's
-/v1/systemone, their preparation, answers and error shape.
-
-Both endpoints render the SemIf direct-options-v1 prompt shape (a fixed
-system instruction plus one JSON user payload, thinking disabled) and read
-raw final-position logits at verified single-token answer slots. Question
-and row identifiers never enter the prompt.
-"""
+"""Finite-option scoring for Splash's /v1/judgments and TypeSafe's /v1/systemone, both with SemIf's direct-options-v1
+prompt. Answers are read from the raw logits of single-token slots; question and row ids never enter the prompt."""
 
 from __future__ import annotations
 
+import functools
 import hashlib
 import itertools
 import json
 import math
 import string
-import weakref
 from array import array
 from dataclasses import dataclass
 
-from .. import protocol as wire
 from .. import request_fields
 from ..chat_templates import render_chat_template, template_options
 from ..diagnostics import print_status
@@ -68,14 +61,9 @@ READOUT = (
     "native full-vocabulary last-position logits restricted to declared answer slots"
 )
 PROBABILITY_STATUS = "conditional option score; uncalibrated as decision confidence"
-# A /v1/systemone batch prepares every question before the first inference
-# and runs them under one shared deadline, so the batch carries its own
-# caps: at most this many questions holding at most this many prepared
-# prompt tokens in total.
+# A batch prepares all of its questions before the first inference and shares one deadline, so it has caps of its own.
 MAX_SYSTEMONE_QUESTIONS = 64
 MAX_SYSTEMONE_TOTAL_TOKENS = 1 << 20
-
-_MISSING = object()
 
 
 class ScoringUnsupported(RuntimeError):
@@ -144,18 +132,16 @@ def digest(text):
 
 
 def concentration(probabilities):
-    """Normalized-entropy concentration in [0, 1]: how spread the option
-    distribution is, not a calibrated confidence."""
+    """1 minus the normalized entropy, in [0, 1]: how spread the distribution is, not a calibrated confidence."""
     if len(probabilities) < 2:
         return 1.0
     entropy = -sum(p * math.log(p) for p in probabilities if p > 0.0)
     return max(0.0, 1.0 - entropy / math.log(len(probabilities)))
 
 
-_SLOT_LABELS = weakref.WeakKeyDictionary()
-
-
-def _derive_slot_labels(tokenizer):
+@functools.cache
+def slot_labels(tokenizer):
+    """Single-token answer slots sorted by (length, label); every use still checks the prompt."""
     labels = []
     for length in (1, 2, 3):
         for letters in itertools.product(string.ascii_uppercase, repeat=length):
@@ -164,25 +150,8 @@ def _derive_slot_labels(tokenizer):
             if len(encoded) == 1 and tokenizer.decode(encoded) == label:
                 labels.append(label)
                 if len(labels) >= MAX_SCORE_TOKENS:
-                    return labels
-    return labels
-
-
-def slot_labels(tokenizer):
-    """Stable single-token answer slots for the served tokenizer, sorted by
-    (length, label): A..Z, AA, AB, ... The list is derived once per tokenizer
-    and cached; every use still verifies the prompt boundary."""
-    try:
-        labels = _SLOT_LABELS.get(tokenizer)
-    except TypeError:
-        labels = None
-    if labels is None:
-        labels = tuple(_derive_slot_labels(tokenizer))
-        try:
-            _SLOT_LABELS[tokenizer] = labels
-        except TypeError:
-            pass
-    return labels
+                    return tuple(labels)
+    return tuple(labels)
 
 
 def encode_prompt(
@@ -195,33 +164,10 @@ def encode_prompt(
     admit,
     checkpoint,
 ):
-    """Render messages with chat_template without thinking, as a request
-    with effort none renders, and verify single-token answer slots. A model
-    that opens its reasoning itself (chat_format.opens_own_reasoning), which
-    effort none may leave reasoning, gets an empty reasoning block at the
-    prompt's end, and one whose format frames its answer's text the frame's
-    opening (chat_format.text_frames), after which it answers; what the
-    generation prompt wrote of the first of them (chat_format.prompt_opens)
-    is not written again. The prompt is the rendered text as every prompt is
-    tokenized, each surrogate code point as U+FFFD: the one text its tokens,
-    the slot checks and its digest read.
-
-    As SemIf's semif_phase1.direct.encode_prompt: each slot label must be
-    one exact round-trip token, and appending it to the rendered prompt must
-    extend the token ids by exactly that token. A label can change only the
-    tokens after the prompt's last message boundary, which encodes on its
-    own (PromptTokenizer.split), so only that end is encoded with each
-    label, the whole prompt where the tokenizer has no such boundary.
-    `admit` receives the prompt token count before that pass and
-    `checkpoint` runs once per slot inside it; either may raise to abandon
-    preparation.
-
-    The messages hold what the request sent, so the template renders them
-    quoted and the prompt encodes by its marks (PromptTokenizer): evidence
-    that spells a turn's end stays evidence. The text returned is the one
-    the model reads, without them.
-    """
+    """The prompt's ids, its answer-slot ids and the text the model reads, as SemIf's semif_phase1.direct.encode_prompt.
+    `admit` gets the token count before the slot checks, `checkpoint` runs once per slot; either may raise to stop."""
     tokenizer = prompt_tokenizer.tokenizer
+    # Quoted, so that evidence which spells a turn's end stays evidence.
     rendered, _ = render_chat_template(
         tokenizer,
         prompt_tokenizer.quote(messages),
@@ -236,6 +182,7 @@ def encode_prompt(
             ),
         },
     )
+    # Past an empty reasoning block and the answer's opening frame, where the format has them, the model answers.
     answer = ""
     if chat_format.opens_own_reasoning:
         answer += chat_format.think_open + chat_format.think_close
@@ -255,9 +202,8 @@ def encode_prompt(
                 f"answer slot {label!r} is not one exact round-trip token"
             )
         slots.append(encoded[0])
-    if len(slots) != len(set(slots)):
-        raise ScoringUnsupported("answer-slot tokens collide")
     admit(len(ids))
+    # A label can change only the tokens past the last message boundary, which encode on their own.
     for label, token in zip(labels, slots):
         checkpoint()
         if prompt_tokenizer.tokens(tail + label) != tail_ids + [token]:
@@ -297,11 +243,30 @@ class SystemOneQuestion:
     instructions: object
     labels: tuple
     descriptions: tuple
-    legend: dict | None
-    deterministic: bool
 
 
 _QUESTION_TYPES = {"noul", "choice", "score"}
+_QUESTION_FIELDS = {"type", "instructions", "criteria"}
+# temperature has no effect, as nothing is sampled, but clients send it.
+_SYSTEMONE_FIELDS = {
+    "model",
+    "state",
+    "questions",
+    "timeout",
+    "priority",
+    "cache_salt",
+    "temperature",
+    "prefill_only",
+}
+
+
+def _unsupported_fields(loc, value, fields):
+    """An error for each field the endpoint does not read, which would otherwise be dropped without a word."""
+    return [
+        field_error([*loc, name], "unsupported field", "extra_forbidden")
+        for name in value
+        if name not in fields
+    ]
 
 
 def _json_description(value):
@@ -309,142 +274,97 @@ def _json_description(value):
 
 
 def _question_spec(qid, question):
-    """Validate one question; returns (spec, details). Ids never infer."""
+    """Returns (spec, error details)."""
     loc = ["questions", qid]
     if not isinstance(question, dict):
         return None, [field_error(loc, "question must be an object", "model_type")]
-    details = []
+    # As at the top level, a field set to null is one left out.
+    question = {key: value for key, value in question.items() if value is not None}
+    details = _unsupported_fields(loc, question, _QUESTION_FIELDS)
+
+    def refuse(field, message):
+        details.append(field_error([*loc, field], message))
+
     kind = question.get("type")
     if not isinstance(kind, str) or kind not in _QUESTION_TYPES:
-        details.append(
-            field_error([*loc, "type"], "type must be noul, choice, or score")
-        )
+        refuse("type", "type must be noul, choice, or score")
         return None, details
     instructions = question.get("instructions")
-    if instructions is not None and not isinstance(instructions, (str, dict, list)):
-        details.append(
-            field_error(
-                [*loc, "instructions"],
-                "instructions must be a string, object, or array",
-            )
-        )
+    if not _json_description(instructions):
+        refuse("instructions", "instructions must be a string, object, or array")
     criteria = question.get("criteria")
     labels = descriptions = None
-    legend = None
-    deterministic = False
     if kind == "noul":
-        if criteria is not None and (
-            not isinstance(criteria, dict)
-            or any(
-                not _json_description(criteria.get(label))
-                for label in ("true", "false")
-            )
-        ):
-            details.append(
-                field_error(
-                    [*loc, "criteria"],
-                    "noul criteria must map true/false to a string, object, "
-                    "array, or null",
-                )
-            )
         labels = ("true", "false")
-        descriptions = tuple(
-            criteria.get(label)
-            if isinstance(criteria, dict) and criteria.get(label) is not None
-            else label
-            for label in labels
-        )
+        criteria = {} if criteria is None else criteria
+        mapped = isinstance(criteria, dict)
+        if not mapped or not all(
+            _json_description(criteria.get(label)) for label in labels
+        ):
+            refuse(
+                "criteria",
+                "noul criteria must map true/false to a string, object, array, or null",
+            )
+        if mapped:
+            details.extend(_unsupported_fields([*loc, "criteria"], criteria, labels))
+            descriptions = tuple(
+                label if criteria.get(label) is None else criteria[label]
+                for label in labels
+            )
     elif kind == "choice":
         if not isinstance(criteria, dict) or not criteria:
-            details.append(
-                field_error(
-                    [*loc, "criteria"],
-                    "choice criteria must be a nonempty object mapping labels "
-                    "to descriptions",
-                )
+            refuse(
+                "criteria",
+                "choice criteria must be a nonempty object mapping labels "
+                "to descriptions",
             )
         elif len(criteria) > MAX_SCORE_TOKENS:
-            details.append(
-                field_error(
-                    [*loc, "criteria"],
-                    f"choice supports at most {MAX_SCORE_TOKENS} options",
-                )
-            )
-        elif any(not isinstance(label, str) for label in criteria):
-            details.append(
-                field_error([*loc, "criteria"], "choice labels must be strings")
-            )
-        elif any(not _json_description(value) for value in criteria.values()):
-            details.append(
-                field_error(
-                    [*loc, "criteria"],
-                    "choice descriptions must be strings, objects, arrays, or null",
-                )
+            refuse("criteria", f"choice supports at most {MAX_SCORE_TOKENS} options")
+        elif not all(map(_json_description, criteria.values())):
+            refuse(
+                "criteria",
+                "choice descriptions must be strings, objects, arrays, or null",
             )
         else:
             labels = tuple(criteria)
             descriptions = tuple(
-                value if value is not None else label
-                for label, value in criteria.items()
+                label if value is None else value for label, value in criteria.items()
             )
-            deterministic = len(labels) == 1
     else:
         if not isinstance(criteria, list) or not criteria:
-            details.append(
-                field_error(
-                    [*loc, "criteria"],
-                    "score criteria must be a nonempty array of level descriptions",
-                )
+            refuse(
+                "criteria",
+                "score criteria must be a nonempty array of level descriptions",
             )
         elif len(criteria) > MAX_SCORE_TOKENS:
-            details.append(
-                field_error(
-                    [*loc, "criteria"],
-                    f"score supports at most {MAX_SCORE_TOKENS} levels",
-                )
-            )
-        elif any(not isinstance(value, (str, dict, list)) for value in criteria):
-            details.append(
-                field_error(
-                    [*loc, "criteria"],
-                    "score descriptions must be strings, objects, or arrays",
-                )
-            )
+            refuse("criteria", f"score supports at most {MAX_SCORE_TOKENS} levels")
+        elif not all(isinstance(value, (str, dict, list)) for value in criteria):
+            refuse("criteria", "score descriptions must be strings, objects, or arrays")
         else:
             labels = tuple(str(index) for index in range(len(criteria)))
             descriptions = tuple(criteria)
-            legend = {str(index): value for index, value in enumerate(criteria)}
-            deterministic = len(criteria) == 1
     if details:
         return None, details
-    spec = SystemOneQuestion(
-        kind, instructions, labels, descriptions, legend, deterministic
-    )
-    return spec, []
+    return SystemOneQuestion(kind, instructions, labels, descriptions), []
 
 
 def validate_systemone(body, *, prefill_only=False):
-    """Validate every field and question before any inference.
-
-    Returns (state, [(question_id, spec), ...], details); callers raise
-    RequestValidationError when details is nonempty.
-    """
-    details = []
-    state = body.get("state", _MISSING)
-    if state is _MISSING:
+    """Returns (state, [(question_id, spec), ...], details); the caller must raise when details is nonempty."""
+    details = _unsupported_fields([], body, _SYSTEMONE_FIELDS)
+    state = body.get("state")
+    if state is None:
         details.append(field_error(["state"], "field required", "missing"))
     elif not isinstance(state, (str, dict, list)):
         details.append(
             field_error(["state"], "state must be a string, object, or array")
         )
-        state = None
-    questions = body.get("questions", _MISSING)
+    questions = body.get("questions")
     specs = []
     if prefill_only:
-        if questions is not _MISSING and questions != {}:
+        if questions is not None and questions != {}:
             details.append(field_error(["questions"], "prefill accepts no questions"))
         return state, specs, details
-    if questions is _MISSING:
+    if questions is None:
         details.append(field_error(["questions"], "field required", "missing"))
     elif not isinstance(questions, dict) or not questions:
         details.append(
@@ -466,10 +386,10 @@ def validate_systemone(body, *, prefill_only=False):
 
 
 def prefill_capabilities(app, ready):
-    """The paths this serving instance can prepare, not a cache-hit claim."""
-    chat = ready and app.decision_scorer is None
+    """The prefill and operation-tracking capabilities of this serving instance."""
+    chat = ready
     systemone = False
-    if ready and not app.noncausal_scoring:
+    if ready:
         with app._prefill_probe_lock:
             if app._systemone_prefill_supported is None:
                 app._systemone_prefill_supported = _probe_systemone_prefix(app)
@@ -481,12 +401,9 @@ def prefill_capabilities(app, ready):
         "systemone_state": systemone,
     }
     if not systemone:
-        if not ready:
-            result["systemone_reason"] = "not_ready"
-        elif app.noncausal_scoring:
-            result["systemone_reason"] = "noncausal_model"
-        else:
-            result["systemone_reason"] = app._systemone_prefill_reason
+        result["systemone_reason"] = (
+            "not_ready" if not ready else app._systemone_prefill_reason
+        )
     return result
 
 
@@ -505,19 +422,14 @@ def _probe_systemone_prefix(app):
             if errors:
                 return False
             spec = specs[0][1]
-            if app.decision_scorer is not None:
-                prefixes.append(systemone_state_prefix(app, state))
-                tokens, _ = app.decision_scorer.encode(state, spec, question)
-            else:
-                prefixes.append(systemone_state_prefix(app, state))
-                tokens, _, _ = _encode_score_prompt(
-                    app,
-                    systemone_messages(state, spec, ("A", "B")),
-                    ("A", "B"),
-                    lambda _: None,
-                    lambda: None,
-                    "question",
-                )
+            prefixes.append(systemone_state_prefix(app, state))
+            tokens, _, _ = _encode_score_prompt(
+                app,
+                systemone_messages(state, spec, ("A", "B")),
+                ("A", "B"),
+                lambda: None,
+                "question",
+            )
             scored.append(tokens)
         different = next((i for i, (a, b) in enumerate(zip(*prefixes)) if a != b), None)
         if different is None:
@@ -537,8 +449,6 @@ def _probe_systemone_prefix(app):
 
 
 def systemone_state_prefix(app, state):
-    if app.decision_scorer is not None:
-        return app.decision_scorer.encode_prefix(state)
     return encode_systemone_prefix(
         app.prompt_tokenizer, app.chat_templates.select(None).source, state
     )
@@ -573,9 +483,7 @@ def encode_systemone_prefix(prompt_tokenizer, chat_template, state):
 
 
 def systemone_messages(state, spec, slots):
-    """Render one question in the direct-options-v1 shape. Structured
-    instructions and descriptions stay JSON values; labels keep their
-    meaning alongside the answer slot."""
+    """Structured instructions and descriptions stay JSON values in the payload."""
     options = [
         {"slot": slot, "label": label, "description": description}
         for slot, label, description in zip(slots, spec.labels, spec.descriptions)
@@ -594,40 +502,26 @@ def systemone_answer(spec, probabilities):
     if spec.kind == "noul":
         return {"type": "noul", "noul": probabilities[0]}
     if spec.kind == "choice":
-        best = max(range(len(probabilities)), key=probabilities.__getitem__)
-        return {
-            "type": "choice",
-            "choice": spec.labels[best],
-            "probabilities": dict(zip(spec.labels, probabilities)),
-            "confidence": concentration(probabilities),
+        answer = {"choice": spec.labels[probabilities.index(max(probabilities))]}
+    else:
+        answer = {
+            "score": sum(level * share for level, share in enumerate(probabilities)),
+            "legend": dict(zip(spec.labels, spec.descriptions)),
         }
     return {
-        "type": "score",
-        "score": sum(
-            index * probability for index, probability in enumerate(probabilities)
-        ),
-        "legend": spec.legend,
-        "probabilities": {
-            str(index): probability for index, probability in enumerate(probabilities)
-        },
+        "type": spec.kind,
+        **answer,
+        "probabilities": dict(zip(spec.labels, probabilities)),
         "confidence": concentration(probabilities),
     }
 
 
-def deterministic_answer(spec):
-    """A singleton option domain has one certain answer; no inference."""
-    return systemone_answer(spec, [1.0])
-
-
-# TypeSafe's SDK reads a fresh request id in this header on the routes it
-# calls: /v1/systemone and the model list.
+# TypeSafe's SDK reads a fresh request id in this header.
 REQUEST_ID_HEADER = "x-typesafe-request-id"
 
 
 class SystemOneErrors(ErrorDialect):
-    """/v1/systemone answers as the FastAPI service it stands in for:
-    invalid fields with 422 and what is wrong with each, an overload with
-    TypeSafe's 529, and other errors as OpenAI's APIs do."""
+    """Answers as the FastAPI service it stands in for: 422 with details, 529 for an overload, else as OpenAI does."""
 
     def answer(self, error):
         if isinstance(error, RequestValidationError):
@@ -640,8 +534,7 @@ ERRORS = SystemOneErrors()
 
 
 def typed_models(models):
-    """The model list's "models" entries, which TypeSafe's SDK reads
-    (models.list())."""
+    """The "models" entries that TypeSafe's SDK reads in the model list."""
     return [
         {
             "name": item["id"],
@@ -667,17 +560,16 @@ def post_judgments(exchange, body, deadline):
 def post_systemone(exchange, body, deadline):
     answers = {}
     input_tokens = 0
-    scorer = exchange.app.decision_scorer
-    if getattr(scorer, "kind", None) == "startlux-autothink":
-        return scorer.respond(exchange, body, deadline)
     prefill_only = body.get("prefill_only", False)
     entries = prepare_systemone(
-        exchange.app, body, deadline=deadline, disconnected=exchange.client_disconnected
+        exchange.app,
+        body,
+        deadline=deadline,
+        disconnected=exchange.client_disconnected,
     )
     if (
         exchange.tracks_operation
         and not prefill_only
-        and prefill_capabilities(exchange.app, True)["systemone_state"]
         and any(job is not None for _, _, job in entries)
     ):
         try:
@@ -701,38 +593,16 @@ def post_systemone(exchange, body, deadline):
             )
     for qid, spec, job in entries:
         if job is None:
-            answers[qid] = deterministic_answer(spec)
+            # A sole option is certain, without inference.
+            answers[qid] = systemone_answer(spec, [1.0])
             continue
-        if job.readout_positions:
-            exchange.submit(job)
-            result = await_done(exchange, job)
-            input_tokens += result.prompt_tokens
-            width = len(job.score_tokens)
-            scorer = exchange.app.decision_scorer
-            for index, (key, question) in enumerate(qid):
-                start = index * width
-                logits = result.option_logits[start : start + len(question.labels)]
-                answers[key] = scorer.answer(
-                    question, scorer.probabilities(question, logits)
-                )
-            continue
-        # One admitted job per HTTP request preserves the existing
-        # queue bound and lets later questions reuse the state prefix.
+        # One job at a time keeps the queue bound, and later questions reuse the prefix of the state.
         exchange.submit(job, qid)
         result = await_done(exchange, job)
         input_tokens += result.prompt_tokens
         if prefill_only:
             continue
-        probabilities = (
-            exchange.app.decision_scorer.probabilities(spec, result.option_logits)
-            if exchange.app.decision_scorer is not None
-            else softmax(list(result.option_logits))
-        )
-        answers[qid] = (
-            exchange.app.decision_scorer.answer(spec, probabilities)
-            if exchange.app.decision_scorer is not None
-            else systemone_answer(spec, probabilities)
-        )
+        answers[qid] = systemone_answer(spec, softmax(result.option_logits))
     response = {
         "model": exchange.app.response_model,
         "answers": answers,
@@ -744,15 +614,14 @@ def post_systemone(exchange, body, deadline):
 
 
 def await_done(exchange, job):
-    """The result of a score job, which emits only start and done."""
+    """A score job emits only start and done."""
     while (event := exchange.next_event(job))[0] != "done":
         pass
     return event[1]
 
 
 def _preparation_checkpoint(deadline, disconnected):
-    """A check that a request's preparation may go on: its deadline has not
-    passed, and its client has not left."""
+    """Returns a check that raises once the deadline passed or the client left."""
 
     def checkpoint():
         remaining_request_time(deadline)
@@ -762,9 +631,17 @@ def _preparation_checkpoint(deadline, disconnected):
     return checkpoint
 
 
-def _encode_score_prompt(app, messages, labels, admit, checkpoint, what):
-    """The tokens, answer-slot token ids and text of a scoring prompt. The
-    request's input drives the render, so a failure is its error."""
+def _encode_score_prompt(
+    app, messages, labels, checkpoint, what, admit=lambda prompt_tokens: None
+):
+    """Encodes a prompt within the context; a render failure is the request's error, as its input drives the template."""
+
+    def fits(prompt_tokens):
+        checkpoint()
+        if prompt_tokens > app.max_context:
+            raise ContextLengthError(prompt_tokens, app.max_context)
+        admit(prompt_tokens)
+
     try:
         return encode_prompt(
             app.prompt_tokenizer,
@@ -772,22 +649,20 @@ def _encode_score_prompt(app, messages, labels, admit, checkpoint, what):
             messages,
             labels,
             chat_format=app.chat_format,
-            admit=admit,
+            admit=fits,
             checkpoint=checkpoint,
         )
     except ScoringUnsupported as error:
         raise APIError(500, str(error), "scoring_unsupported") from error
     except (APIError, ConnectionResetError):
-        # The request's own limits, deadline and client end preparation.
+        # The request's own limits, deadline or client ended the preparation.
         raise
-    except Exception as error:
+    except BaseException as error:
         raise APIError(400, f"{what} prompt could not be rendered") from error
 
 
 def prepare_judgment(app, body, *, deadline, disconnected):
-    """A judgment's score job, and the digest of its rendered prompt."""
-    if app.decision_scorer is not None:
-        raise APIError(400, "decision models support /v1/systemone only")
+    """Returns the score job and the digest of its prompt."""
     unknown = sorted(
         set(body)
         - {
@@ -811,76 +686,22 @@ def prepare_judgment(app, body, *, deadline, disconnected):
     priority = request_fields.priority(body)
     cache_salt = request_fields.cache_salt(body)
     checkpoint = _preparation_checkpoint(deadline, disconnected)
+    labels = LETTERS[: len(body["options"])]
     with app.preparation(deadline):
-
-        def admit(prompt_tokens):
-            checkpoint()
-            if prompt_tokens > app.max_context:
-                raise ContextLengthError(prompt_tokens, app.max_context)
-
         tokens, slots, prompt = _encode_score_prompt(
-            app,
-            judgment_messages(body),
-            LETTERS[: len(body["options"])],
-            admit,
-            checkpoint,
-            "judgment",
+            app, judgment_messages(body), labels, checkpoint, "judgment"
         )
-        checkpoint()
         job = app.score_job(tokens, slots, deadline, priority, cache_salt)
     return job, digest(prompt)
 
 
-def prepare_systemone(app, body, *, deadline, disconnected, startlux=None):
+def prepare_systemone(app, body, *, deadline, disconnected):
+    """Returns (question id, spec, job) for each question; the job is None where the spec alone answers."""
     details = []
-    kind = getattr(app.decision_scorer, "kind", None)
-    image_values = []
-    if kind in ("pplx-decider-v3", "startlux-autothink"):
-        supplied = body.get("images")
-        if supplied is not None:
-            if not isinstance(supplied, list) or any(
-                not isinstance(image, str) for image in supplied
-            ):
-                details.append(
-                    field_error(["images"], "images must be an array of base64 images")
-                )
-            elif supplied and not app.vision:
-                details.append(
-                    field_error(["images"], "this model is serving without vision")
-                )
-            elif kind == "startlux-autothink" and len(supplied) > 16:
-                details.append(
-                    field_error(["images"], "StartLux supports at most 16 images")
-                )
-            else:
-                image_values = supplied
-        if body.get("assets"):
-            details.append(field_error(["assets"], "send images in the images field"))
-    if getattr(app.decision_scorer, "kind", None) == "h2o-lightning":
-        if body.get("images") or body.get("assets"):
-            details.append(
-                field_error(["images"], "H2O currently supports text decisions only")
-            )
-        mode = body.get("attention_mode")
-        expected_mode = "causal" if app.decision_scorer.causal else "bidirectional"
-        if mode is not None and mode != expected_mode:
-            details.append(
-                field_error(
-                    ["attention_mode"],
-                    "this model uses " + expected_mode + " attention",
-                )
-            )
     prefill_only = body.get("prefill_only", False)
     if not isinstance(prefill_only, bool):
         details.append(field_error(["prefill_only"], "must be a boolean"))
-    elif prefill_only and startlux is not None:
-        details.append(
-            field_error(["prefill_only"], "StartLux scores complete questions")
-        )
-    elif prefill_only and app.noncausal_scoring:
-        details.append(field_error(["prefill_only"], "requires a causal model"))
-    if prefill_only and body.get("stream", False) is not False:
-        details.append(field_error(["stream"], "prefill does not support stream"))
+        prefill_only = False
     model = body.get("model")
     if not isinstance(model, str) or not model:
         details.append(field_error(["model"], "field required", "missing"))
@@ -904,21 +725,6 @@ def prepare_systemone(app, body, *, deadline, disconnected, startlux=None):
     total_tokens = 0
     checkpoint = _preparation_checkpoint(deadline, disconnected)
     with app.preparation(deadline):
-        media = None
-        if image_values:
-            parts = [
-                {
-                    "type": "image_url",
-                    "image_url": {
-                        "url": value
-                        if value.startswith("data:")
-                        else "data:image/unknown;base64," + value
-                    },
-                }
-                for value in image_values
-            ]
-            images = app._prepare_images([{"content": parts}], deadline)
-            media = images, tuple(part["image_url"]["url"] for part in parts)
         if prefill_only:
             checkpoint()
             try:
@@ -939,85 +745,9 @@ def prepare_systemone(app, body, *, deadline, disconnected, startlux=None):
                     app.score_job(tokens, (), deadline, priority, cache_salt),
                 )
             ]
-        if getattr(app.decision_scorer, "kind", None) == "pplx-decider-v3":
-            checkpoint()
-            try:
-                joint = app.decision_scorer.encode_joint(
-                    state,
-                    [(qid, spec, body["questions"][qid]) for qid, spec in specs],
-                    app.max_context,
-                    image_tokens=tuple(image.tokens for image in media[0])
-                    if media
-                    else (),
-                )
-            except ValueError as error:
-                raise APIError(400, str(error)) from error
-            for questions, tokens, codes in joint:
-                checkpoint()
-                job = app.score_job(
-                    tokens, codes, deadline, priority, cache_salt, media=media
-                )
-                total_tokens += len(job.prompt_tokens)
-                if total_tokens > MAX_SYSTEMONE_TOTAL_TOKENS:
-                    raise RequestValidationError(
-                        [
-                            field_error(
-                                ["questions"],
-                                "total prepared question tokens exceed limit",
-                            )
-                        ]
-                    )
-                job.flags |= wire.RequestFlag.INLINE_READOUTS
-                job.readout_positions = tuple(
-                    i
-                    for i, token in enumerate(job.prompt_tokens)
-                    if token == app.decision_scorer.marker_id
-                )
-                jobs.append((questions, None, job))
-            return jobs
-        if startlux is not None:
-            return app.decision_scorer.prepare(
-                app,
-                state,
-                body["questions"],
-                specs,
-                startlux,
-                deadline,
-                priority,
-                cache_salt,
-                media,
-                checkpoint,
-            )
         for qid, spec in specs:
-            if spec.deterministic:
+            if len(spec.labels) == 1:
                 jobs.append((qid, spec, None))
-                continue
-            if app.decision_scorer is not None:
-                checkpoint()
-                try:
-                    tokens, positions = app.decision_scorer.encode(
-                        state, spec, body["questions"][qid]
-                    )
-                except ValueError as error:
-                    raise APIError(400, str(error)) from error
-                checkpoint()
-                if len(tokens) > app.max_context:
-                    raise ContextLengthError(len(tokens), app.max_context)
-                if total_tokens + len(tokens) > MAX_SYSTEMONE_TOTAL_TOKENS:
-                    raise RequestValidationError(
-                        [
-                            field_error(
-                                ["questions", qid],
-                                "total prepared question tokens exceed limit",
-                            )
-                        ]
-                    )
-                total_tokens += len(tokens)
-                job = app.score_job(
-                    tokens, positions, deadline, priority, cache_salt, media=media
-                )
-                job.flags = app.decision_scorer.flags(spec)
-                jobs.append((qid, spec, job))
                 continue
             slots = slot_labels(app.tokenizer)
             if len(spec.labels) > len(slots):
@@ -1033,11 +763,8 @@ def prepare_systemone(app, body, *, deadline, disconnected, startlux=None):
                 )
             labels = slots[: len(spec.labels)]
 
-            def admit(prompt_tokens, qid=qid, prepared=total_tokens):
-                checkpoint()
-                if prompt_tokens > app.max_context:
-                    raise ContextLengthError(prompt_tokens, app.max_context)
-                if prepared + prompt_tokens > MAX_SYSTEMONE_TOTAL_TOKENS:
+            def admit(prompt_tokens):
+                if total_tokens + prompt_tokens > MAX_SYSTEMONE_TOTAL_TOKENS:
                     raise RequestValidationError(
                         [
                             field_error(
@@ -1048,21 +775,11 @@ def prepare_systemone(app, body, *, deadline, disconnected, startlux=None):
                         ]
                     )
 
+            messages = systemone_messages(state, spec, labels)
             tokens, slot_ids, _ = _encode_score_prompt(
-                app,
-                systemone_messages(state, spec, labels),
-                labels,
-                admit,
-                checkpoint,
-                "question",
+                app, messages, labels, checkpoint, "question", admit
             )
-            checkpoint()
             total_tokens += len(tokens)
-            jobs.append(
-                (
-                    qid,
-                    spec,
-                    app.score_job(tokens, slot_ids, deadline, priority, cache_salt),
-                )
-            )
+            job = app.score_job(tokens, slot_ids, deadline, priority, cache_salt)
+            jobs.append((qid, spec, job))
     return jobs

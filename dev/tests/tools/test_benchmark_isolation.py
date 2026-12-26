@@ -11,18 +11,17 @@ from pathlib import Path
 from unittest.mock import patch
 
 from dev.benchmarks import isolation
-from dev.benchmarks.qwen4b_matrix import MatrixError
 
 
 class BenchmarkIsolationTest(unittest.TestCase):
     def test_busy_service_prevents_inference(self):
         with patch.object(isolation, "environment", return_value={"busy_pids": [99]}):
-            with self.assertRaisesRegex(MatrixError, "external inference"):
+            with self.assertRaisesRegex(RuntimeError, "external inference"):
                 isolation.require_idle()
 
     def test_low_cpu_benchmark_is_busy_but_owned_child_is_excluded(self):
         gpu = plistlib.dumps([{"PerformanceStatistics": {"Device Utilization %": 10}}])
-        processes = "99101 0.1 /tmp/qwen4b-matrix-native\n"
+        processes = "99101 0.1 /tmp/decode-profile\n"
         with patch.object(
             isolation.subprocess, "check_output", side_effect=[gpu, processes]
         ):
@@ -67,7 +66,7 @@ class BenchmarkIsolationTest(unittest.TestCase):
             self.assertEqual(
                 len(isolation.require_idle(ignore_gpu_utilization=True)), 2
             )
-            with self.assertRaisesRegex(MatrixError, "GPU not idle"):
+            with self.assertRaisesRegex(RuntimeError, "GPU not idle"):
                 isolation.require_idle()
 
     def test_correctness_display_permission_still_blocks_external_benchmark(self):
@@ -76,7 +75,7 @@ class BenchmarkIsolationTest(unittest.TestCase):
             "environment",
             return_value={"busy_pids": [43], "gpu_utilization_percent": 97},
         ):
-            with self.assertRaisesRegex(MatrixError, "external inference active"):
+            with self.assertRaisesRegex(RuntimeError, "external inference active"):
                 isolation.require_idle(ignore_gpu_utilization=True)
 
     def test_only_authorized_llama_pid_can_run_alongside_correctness(self):
@@ -133,7 +132,7 @@ class BenchmarkIsolationTest(unittest.TestCase):
             "environment",
             return_value={"busy_pids": [], "gpu_utilization_percent": 95},
         ):
-            with self.assertRaisesRegex(MatrixError, "GPU not idle"):
+            with self.assertRaisesRegex(RuntimeError, "GPU not idle"):
                 isolation.require_idle()
 
     def test_interrupted_replace_keeps_original_checkpoint(self):

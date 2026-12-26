@@ -3,7 +3,7 @@ set -eu
 
 # Local Kev decision model. No draft or text-generation resources are enabled.
 repo=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd -P)
-model_dir=/Users/ghost233/.lmstudio/models/ggml-org/Kev-0.8B-GGUF
+model_dir=${HOME}/.lmstudio/models/ggml-org/Kev-0.8B-GGUF
 model_id=ggml-org/Kev-0.8B-GGUF:Q8_0
 host=127.0.0.1
 port=8013

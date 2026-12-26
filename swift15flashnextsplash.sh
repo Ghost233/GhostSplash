@@ -2,8 +2,8 @@
 set -eu
 
 # Flash Next: automatic experts and PLE, separate KV budget, text only.
-model_dir=/Users/ghost233/.lmstudio/models/SC117/Swift-1.5-Qwen3.8-Flash-Next-GSQ-RCO-abliterated-GGUF
-draft_gguf=/Users/ghost233/.lmstudio/models/incoai/Qwen3.8-Flash-Next-DFlash2-GGUF/Qwen3.8-Flash-Next-DFlash2-Q8_0.gguf
+model_dir=${HOME}/.lmstudio/models/SC117/Swift-1.5-Qwen3.8-Flash-Next-GSQ-RCO-abliterated-GGUF
+draft_gguf=${HOME}/.lmstudio/models/incoai/Qwen3.8-Flash-Next-DFlash2-GGUF/Qwen3.8-Flash-Next-DFlash2-Q8_0.gguf
 model_id=SC117/Swift-1.5-Qwen3.8-Flash-Next-GSQ-RCO-abliterated-GGUF:IQ3_S
 host=0.0.0.0
 port=8018
@@ -22,7 +22,7 @@ fi
 
 unset SPLASH_API_KEY
 exec "$python" -u - "$repo" "$model_dir" "$draft_dir" "$draft_gguf" "$model_id" "$host" "$port" \
-    "$max_context" "$max_memory" "$max_cache_disk" "$queue_size" "q4h" "$binary" "$@" <<'PY'
+    "$max_context" "$max_memory" "$max_cache_disk" "$queue_size" "int8" "$binary" "$@" <<'PY'
 import argparse
 import json
 import os
@@ -40,10 +40,10 @@ from server import serve_options
 parser = argparse.ArgumentParser(
     prog="swift15flashnextsplash.sh",
     description="Swift 1.5 Flash Next abliterated IQ3_S with its converted Q8_0 DFlash2",
-    epilog="Defaults: context=262144, KV=q4h, queue=1, memory=30G, "
+    epilog="Defaults: context=262144, KV=int8, queue=1, memory=30G, "
            "expert and PLE memory use automatic planning. "
            "--ple-memory off loads the WHOLE PLE table into RAM. "
-           "Lookup, fast-topk, compact and the 4B FFN experiment are off.",
+           "The 4B FFN experiment is off.",
 )
 parser.add_argument("--port", type=int, default=int(port))
 parser.add_argument("--binary", default=binary)
@@ -54,15 +54,12 @@ parser.set_defaults(
     max_cache_disk=serve_options.parse_max_cache_disk(cache_disk),
     queue_size=int(queue), kv_format=kv_format, no_webui=True,
     ple_memory=None, expert_memory=None,
-    disable_ane=True, prompt_lookup="off", compact_draft_head="off", fast_topk="off",
-    experimental_quantized_ffn="off",
+    disable_ane=True,
 )
 args = parser.parse_args(sys.argv[14:])
 serve_options.check_serve_arguments(parser, args)
 if not 0 <= args.port <= 65535:
     parser.error("--port must be in [0, 65535]")
-if args.kv_format not in ("int8", "bf16", "q4h"):
-    parser.error("Flash Next sparse KV supports int8, bf16 or q4h, not Q4_0 formats")
 args.binary = str(Path(args.binary).expanduser().absolute())
 if not Path(args.binary).is_file():
     parser.error("native binary is missing: " + args.binary)

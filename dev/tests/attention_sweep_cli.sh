@@ -30,22 +30,16 @@ done
 for value in 0 2049 -1 1x '' '64,'; do
     reject '--rows requires integers' --rows "$value"
 done
-for value in typo '' '27b,' '27b,typo' ',35b' '4b,' flint 'flint-window,' inkling 'inkling-full,'; do
-    reject '--shapes takes 4b, 27b, 35b, 122b, fn, q4, flint-window, flint-full, inkling-window, inkling-full or muse-full' --shapes "$value"
+for value in typo '' '27b,' '27b,typo' ',35b' flint 'flint-window,' inkling 'inkling-full,'; do
+    reject '--shapes takes 27b, 35b, 122b, fn, q4, flint-window, flint-full, inkling-window, inkling-full or muse-full' --shapes "$value"
 done
 for value in 0 16384 -1 1x ''; do
     reject '--extent-pages requires integers' --extent-pages "$value"
 done
-for option in --histories --rows --lanes --repeat --shapes --phases --compare-metallib --extent-pages --kv-format --qsa; do
+for option in --histories --rows --lanes --repeat --shapes --phases --compare-metallib --extent-pages --qsa; do
     reject "$option requires a value" "$option"
 done
 reject '--phases takes both, verify or prefill' --phases typo
-for value in q2 q4 q4_0 q4_0_unrotated fp16 ''; do
-    reject '--kv-format takes int8, bf16 or nvfp4' --kv-format "$value"
-done
-for format in int8 bf16 nvfp4; do
-    reject 'unknown option --sentinel' --shapes 4b --kv-format "$format" --sentinel 1
-done
 reject '--qsa takes shared, independent, overlapping, pages or indexer' --qsa typo
 reject '--qsa needs --shapes with fn or q4' --qsa shared --shapes 27b,35b
 reject '--located needs --qsa' --located --shapes fn
@@ -60,5 +54,5 @@ reject 'does not hold whole alignment units' --shapes 27b --extent-pages 448
 reject 'unknown option --sentinel' --shapes muse-full --kv-format q4_gs32_zpf16 --sentinel 1
 reject 'unknown option --sentinel' \
     --lanes 1,2,3,4 --histories 0,2048,131072 --rows 1,64,2048 --repeat 1 \
-    --shapes 4b,27b,35b,fn,q4,flint-window,flint-full,inkling-window,inkling-full --qsa pages --located --extent-pages 512 --sentinel 1
+    --shapes 27b,35b,fn,q4,flint-window,flint-full,inkling-window,inkling-full --qsa pages --located --extent-pages 512 --sentinel 1
 echo 'attention-sweep CLI validation: PASS'

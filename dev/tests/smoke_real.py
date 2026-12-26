@@ -199,7 +199,6 @@ KV_FORMATS = {
     "bf16": ("none", "none"),
     "nvfp4": ("e2m1_block16", "float8_e4m3"),
     "q4_gs32_zpf16": ("affine_int4_group32", "float16"),
-    "q4h": ("symmetric_int4_hadamard", "float32"),
 }
 
 
@@ -1019,7 +1018,7 @@ def run_sampling(port: int, model: str, switch: bool = True) -> None:
     penalized greedy, sampled and constrained requests finish side by side with
     an unpenalized one and with sampled ones whose top_k keeps every token or
     which min_p cuts. Greedy output repeats only where decode cycles verify
-    every row of a draft's block a lane (/status verify_rows all): where the
+    up to eight rows a request (/status verify_rows all): where the
     measured costs choose their rows, unless the server serves with
     --verify-rows all, the two greedy comparisons are left out."""
     repeats = runtime_status(port)["verify_rows"] == "all"
@@ -1665,9 +1664,15 @@ def run_judgments(port: int, model: str, nonce: str) -> None:
 
 # A persistent cache has one directory per namespace (runtime/engine/CacheDirectory.cpp).
 # Each holds the tier's files, a separate pair for windowed layers where present,
-# a lock, and a mark while serving or on probation.
+# the server's replies file, a lock, and a mark while serving or on probation.
 CACHE_NAMESPACE = re.compile(r"[0-9a-f]{1,64}")
-CACHE_FILES = {"kv.slots", "kv.records", "state.slots", "state.records"}
+CACHE_FILES = {
+    "kv.slots",
+    "kv.records",
+    "state.slots",
+    "state.records",
+    "splash-replies",
+}
 WINDOW_FILES = {"kv-window.slots", "kv-window.records"}
 
 
@@ -1824,7 +1829,7 @@ def add_server_arguments(parser):
     parser.add_argument(
         "--verify-rows",
         choices=("auto", "all"),
-        help="the rows of each draft block decode verifies (splash serve "
+        help="the rows each decode cycle verifies (splash serve "
         "--verify-rows); a MoE model's greedy output repeats only with all",
     )
     parser.add_argument(

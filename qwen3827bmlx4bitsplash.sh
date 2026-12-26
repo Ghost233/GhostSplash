@@ -2,8 +2,8 @@
 set -eu
 
 # Local MLX affine 4-bit Qwen3.8 27B, text only, with the compatible converted Qwen3.8-27B DFlash2.
-model_dir=/Users/ghost233/.lmstudio/models/mlx-community/Qwen3.8-27B-4bit
-draft_gguf=/Users/ghost233/.lmstudio/models/IsValorum/Qwen3.8-27B-EfficientThink-VAL-APEX-I-MiniPlus-V2.1-GGUF/dflash2-qwen38-27b-Q4_K_M.gguf
+model_dir=${HOME}/.lmstudio/models/mlx-community/Qwen3.8-27B-4bit
+draft_gguf=${HOME}/.lmstudio/models/IsValorum/Qwen3.8-27B-EfficientThink-VAL-APEX-I-MiniPlus-V2.1-GGUF/dflash2-qwen38-27b-Q4_K_M.gguf
 model_id=mlx-community/Qwen3.8-27B-4bit
 host=0.0.0.0
 port=8010
@@ -22,7 +22,7 @@ fi
 
 unset SPLASH_API_KEY
 exec "$python" -u - "$repo" "$model_dir" "$draft_dir" "$draft_gguf" "$model_id" "$host" "$port" \
-    "$max_context" "$max_memory" "$max_cache_disk" "$queue_size" "q4h" "$binary" "$@" <<'PY'
+    "$max_context" "$max_memory" "$max_cache_disk" "$queue_size" "int8" "$binary" "$@" <<'PY'
 import argparse
 import json
 import os
@@ -39,8 +39,8 @@ from server import serve_options
 
 parser = argparse.ArgumentParser(
     prog="qwen3827bmlx4bitsplash.sh", description="Qwen3.8 27B MLX affine 4-bit with the converted Qwen3.8-27B DFlash2 draft",
-    epilog="MLX 4-bit defaults: context=262144, KV=q4h, queue=1, memory=40G, "
-           "lookup=on, compact=off (explicit public ranking required), fast-topk=on, ANE share=0.4182, "
+    epilog="MLX 4-bit defaults: context=262144, KV=int8, queue=1, memory=40G, "
+           "ANE share=0.4182, "
            "power reference=auto, recovery=on at 50% of the reference.",
 )
 parser.add_argument("--port", type=int, default=int(port))
@@ -51,10 +51,6 @@ parser.set_defaults(
     max_memory=serve_options.parse_max_memory(memory),
     max_cache_disk=serve_options.parse_max_cache_disk(cache_disk),
     queue_size=int(queue), kv_format=kv_format, no_webui=True,
-    prompt_lookup="on", compact_draft_head="off", fast_topk="on",
-    experimental_quantized_ffn="off",  # The FP16 cache experiment is 4B-only.
-    ane_ffn_share=0.4182, ane_power_reference="auto", ane_power_recovery="on",
-    ane_recovery_max_power_percent=50.0,
 )
 args = parser.parse_args(sys.argv[14:])
 serve_options.check_serve_arguments(parser, args)

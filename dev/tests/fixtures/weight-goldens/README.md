@@ -16,12 +16,6 @@
   GGUF fixtures.
 - `draft_images`: every image `draft-preparation` writes from the DFlash2
   draft checkpoint `run_draft_preparation.py` writes.
-- `standard_draft_images`: the six-layer Standard checkpoint images from
-  `run_draft_preparation.py --standard`, checked with the same independent
-  af4g64 native-row and every-byte oracles. These hashes changed with the
-  upstream 1.4.0 migration from 256-row to 64-row quantized planes. The
-  native-row, every-byte and release/restore checks passed before the
-  seven Standard image hashes were updated; DFlash2 uses upstream hashes.
 - `vision_image`: the image written from every `run_vision_preparation.py`
   tower.
 

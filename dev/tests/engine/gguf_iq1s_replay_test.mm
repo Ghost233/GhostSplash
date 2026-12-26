@@ -44,12 +44,11 @@ void replayIq1s(MetalBackend &backend, const Linear &linear,
 
   for (const uint32_t splits : {1u, 4u}) {
     const auto workload = decode({columns, K}, lanes, LinearEpilogue::GateUp);
-    auto configuration = config(LinearTile::GgufStaged, splits, true);
+    LinearConfig configuration{.tile = LinearTile::GgufStaged, .splits = splits};
     const auto twoPasses = Linear::plan(workload, configuration, FloatOutput::BFloat16);
-    configuration.oneGateUpPass = true;
-    const auto onePass = Linear::plan(workload, configuration, FloatOutput::BFloat16);
-    const auto rows = storageRows(x, K, workload.rows, onePass.storageRows());
-    Outcome firstTwo, firstOne;
+    // Compare the supported two-stage path across fresh scratch with distinct poison patterns.
+    const auto rows = storageRows(x, K, workload.rows, twoPasses.storageRows());
+    Outcome firstTwo, firstFinite;
     for (uint32_t repeat = 0; repeat < repeats; ++repeat) {
       const auto label = "IQ1S 768x2304 S=" + std::to_string(splits) +
                          " L=2 repeat=" + std::to_string(repeat);
@@ -59,22 +58,22 @@ void replayIq1s(MetalBackend &backend, const Linear &linear,
                             kPoisonNaN, N, label + " two-A");
       const auto twoB = run(backend, linear, twoPasses, up, &gate, rows, {},
                             kPoisonNaN, N, label + " two-B");
-      const auto oneA = run(backend, linear, onePass, up, &gate, rows, {},
-                            kPoisonFinite, N, label + " one-A");
-      const auto oneB = run(backend, linear, onePass, up, &gate, rows, {},
-                            kPoisonFinite, N, label + " one-B");
+      const auto finiteA = run(backend, linear, twoPasses, up, &gate, rows, {},
+                            kPoisonFinite, N, label + " finite-A");
+      const auto finiteB = run(backend, linear, twoPasses, up, &gate, rows, {},
+                            kPoisonFinite, N, label + " finite-B");
       compareReplayBits(twoA.output, twoB.output, workload.rows, columns, label + " two/two");
       compareReplayBits(twoA.gate, twoB.gate, workload.rows, columns, label + " gate/gate");
-      compareReplayBits(oneA.output, oneB.output, workload.rows, columns, label + " one/one");
-      compareReplayBits(oneA.output, twoA.output, workload.rows, columns, label + " one/two");
-      compareReplayBits(oneB.output, twoB.output, workload.rows, columns, label + " one-B/two-B");
+      compareReplayBits(finiteA.output, finiteB.output, workload.rows, columns, label + " finite/finite");
+      compareReplayBits(finiteA.output, twoA.output, workload.rows, columns, label + " finite/nan");
+      compareReplayBits(finiteB.output, twoB.output, workload.rows, columns, label + " finite-B/two-B");
       if (repeat == 0) {
         firstTwo = twoA;
-        firstOne = oneA;
+        firstFinite = finiteA;
       } else {
         compareReplayBits(twoA.output, firstTwo.output, workload.rows, columns, label + " two/first");
         compareReplayBits(twoA.gate, firstTwo.gate, workload.rows, columns, label + " gate/first");
-        compareReplayBits(oneA.output, firstOne.output, workload.rows, columns, label + " one/first");
+        compareReplayBits(finiteA.output, firstFinite.output, workload.rows, columns, label + " finite/first");
       }
     }
     section("Frozen IQ1S spread S=" + std::to_string(splits) + " L=2, " +

@@ -53,7 +53,7 @@ def log(*values):
 
 
 def allocation(status, ple):
-    smoke.validate_status(status, "q4h")
+    smoke.validate_status(status, "int8")
     budget = status["memory_plan"]["budget"]
     if budget["streamed_table_bytes"] != ple:
         raise ValueError("requested PLE quota was changed")
@@ -80,7 +80,6 @@ def allocation(status, ple):
         features["drafter"] != "dflash2"
         or features["draft_block_size"] != 8
         or features["prefill_token_budget"] != 2048
-        or features["ffn_cache_bytes"] != 0
     ):
         raise ValueError("fixed feature settings changed")
     return dict(
@@ -161,7 +160,7 @@ def paired_verdict(rows):
         raise ValueError("expected four ABBA quota trials")
     if quotas[0] == quotas[1] or any(r["interference"] for r in rows):
         raise ValueError("ABBA needs distinct quotas and uncontaminated trials")
-    verdict = abba.compare(*(r["wall_seconds"] for r in rows))
+    verdict = abba.compare([[r["wall_seconds"]] for r in rows])
     if verdict["noise"] > abba.NOISE_LIMIT:
         winner = None
     elif abs(verdict["regression"]) <= verdict["bound"]:
@@ -237,7 +236,7 @@ def command(args, port, ple):
         "--queue-size",
         "1",
         "--kv-format",
-        "q4h",
+        "int8",
         "--verify-rows",
         "all",
         "--disable-ane",

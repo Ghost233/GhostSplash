@@ -23,7 +23,6 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
-#include <type_traits>
 #include <vector>
 
 using namespace splash;
@@ -34,32 +33,24 @@ using splash::test::require;
 
 // The draft each family's values are taken with: the one
 // dev/tests/fixtures/model-configs describes for it (TestDrafts.hpp).
-template <class Family>
-model::DFlashDraftLayout draftOf(const Family &family) {
-  if constexpr (std::is_same_v<Family, model::Qwen3_5_4BLayout> ||
-                std::is_same_v<Family, model::Qwen3_5_0_8BLayout>)
-    return {};
-  else if constexpr (std::is_same_v<Family, model::Qwen3_5_4BDFlashLayout>)
-    return model::kQwen3_5_4BDFlashDraftLayout;
-  else {
-    if (family.family == model::Qwen3_8Layout{}.family)
-      return test::qwen3_8Draft();
-    if (family.family == model::Qwen3_6MoeLayout{}.family)
-      return test::qwen3_6MoeDraft();
-    if (family.family == model::kQwen3_5_122BLayout.family)
-      return test::qwen3_5_122BDraft();
-    if (family.family == model::Qwen4ExpLayout{}.family)
-      return test::flashNextDraft();
-    if (family.family == model::kQwen4_35BLayout.family)
-      return test::qwen4_35bDraft();
-    if (family.family == model::FlintLayout{}.family)
-      return test::flintDraft();
-    if (family.family == model::Inkling2LoopLayout{}.family)
-      return test::inkling2Draft();
-    if (family.family == model::MuseGlimmerLayout{}.family)
-      return test::museGlimmerDraft();
-    throw std::logic_error(std::string(family.family) + " has no draft to take its values with");
-  }
+model::DFlashDraftLayout draftOf(std::string_view family) {
+  if (family == model::Qwen3_8Layout{}.family)
+    return test::qwen3_8Draft();
+  if (family == model::Qwen3_6MoeLayout{}.family)
+    return test::qwen3_6MoeDraft();
+  if (family == model::kQwen3_5_122BLayout.family)
+    return test::qwen3_5_122BDraft();
+  if (family == model::Qwen4ExpLayout{}.family)
+    return test::flashNextDraft();
+  if (family == model::kQwen4_35BLayout.family)
+    return test::qwen4_35bDraft();
+  if (family == model::FlintLayout{}.family)
+    return test::flintDraft();
+  if (family == model::Inkling2LoopLayout{}.family)
+    return test::inkling2Draft();
+  if (family == model::MuseGlimmerLayout{}.family)
+    return test::museGlimmerDraft();
+  throw std::logic_error(std::string(family) + " has no draft to take its values with");
 }
 
 // Pools of a few pages to a million, around the extent sizes.
@@ -70,8 +61,9 @@ constexpr std::array<uint64_t, 22> kPoolPages{
 std::string familyValues() {
   std::ostringstream out;
   const std::vector<model::FamilyFacts> facts = model::familyFacts();
+  size_t index = 0;
   model::forEachFamily([&](const auto &family) {
-    const model::DFlashDraftLayout draft = draftOf(family);
+    const model::DFlashDraftLayout draft = draftOf(family.family);
     // A family whose drafts choose their mask token holds its draft's, the
     // fixture's first reserved token.
     auto target = family;
@@ -82,13 +74,9 @@ std::string familyValues() {
                                    model::VisionSource::None);
     require(model.valid(), std::string(family.family) + "'s descriptor is not valid");
     const kv::Layout &kv = model.targetKvLayout;
-    const auto fact = std::ranges::find(facts, family.family, &model::FamilyFacts::family);
-    require(fact != facts.end(), std::string(family.family) + "'s facts are missing");
-    const auto &own = *fact;
-    out << "family " << family.family;
-    if constexpr (std::is_same_v<std::remove_cvref_t<decltype(family)>, model::Qwen3_5_4BDFlashLayout>)
-      out << " draft standard";
-    out << '\n'
+    const model::FamilyFacts &own = facts.at(index++);
+    require(own.family == family.family, std::string(family.family) + "'s facts are another family's");
+    out << "family " << family.family << '\n'
         << "facts experts " << own.experts << " recurrent-state " << own.recurrentState << " ple-table "
         << own.pleTable << " sparse-kv " << own.sparseKv << " dense-ffn " << own.denseFfn << " context "
         << own.contextTokens << ".." << own.maximumContextTokens << " activations " << own.activations << '\n'
@@ -97,7 +85,9 @@ std::string familyValues() {
     if (kv.windowedLayers)
       out << " window " << kv.windowTokens << " layers 0x" << std::hex << kv.windowedLayers << std::dec;
     out << '\n';
-    // Check that startup and the family report agree about supported formats.
+    // Each KV format the family takes (FamilyFacts::kvFormats); a start of
+    // any other stops before anything is planned of it, naming the family
+    // trained with it (model::kvFormatRefusal).
     std::vector<kv::Format> formats;
     for (const kv::FormatFacts &facts : kv::kFormatFacts) {
       const std::optional<std::string> refusal = model::kvFormatRefusal(model, facts.format);
@@ -106,12 +96,9 @@ std::string familyValues() {
         formats.push_back(facts.format);
         continue;
       }
-      const std::string reason = facts.format == kv::Format::Nvfp4
-          ? " is the KV format Qwen4-35B-A3B was trained with"
-          : facts.format == kv::Format::Q4 ? " is the KV format Muse-Glimmer-1.5-30B was trained with"
-          : " is unavailable for this attention layout";
-      require(refusal == "--kv-format " + std::string(facts.name) + reason + "; " +
-                             std::string(family.family) + " takes " + kv::formatChoices(own.kvFormats),
+      const std::string trained = facts.format == kv::Format::Q4 ? "Muse-Glimmer-1.5-30B" : "Qwen4-35B-A3B";
+      require(refusal == "--kv-format " + std::string(facts.name) + " is the KV format " + trained +
+                             " was trained with; " + std::string(family.family) + " takes " + kv::formatChoices(own.kvFormats),
               std::string(family.family) + "'s refusal of " + std::string(facts.name) + " is " + refusal.value_or("none"));
     }
     for (const kv::Format format : formats) {
@@ -145,7 +132,7 @@ std::string familyValues() {
         // states than auto's: a namespace of their own, while auto's is the
         // golden's.
         engine::RuntimeCacheIdentity bf16 = identity;
-        bf16.activations = ops::ActivationPrecision::Bf16;
+        bf16.activations = ops::Int8Activations::Off;
         require(engine::persistentCacheNamespace(bf16, states) != engine::persistentCacheNamespace(identity, states),
                 "bf16 activations shared auto's persistent cache namespace");
       }

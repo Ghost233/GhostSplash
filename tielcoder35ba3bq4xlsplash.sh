@@ -2,7 +2,7 @@
 set -eu
 
 # Local Tiel Coder UD-Q4_K_XL, text only, with SSD-streamed experts.
-model_dir=/Users/ghost233/.lmstudio/models/peculiar-ragdoll/Tiel-Coder-35B-A3B-GGUF
+model_dir=${HOME}/.lmstudio/models/peculiar-ragdoll/Tiel-Coder-35B-A3B-GGUF
 model_id=peculiar-ragdoll/Tiel-Coder-35B-A3B-GGUF:UD-Q4_K_XL
 host=0.0.0.0
 port=8019
@@ -20,7 +20,7 @@ fi
 
 unset SPLASH_API_KEY
 exec "$python" -u - "$repo" "$model_dir" "$model_id" "$host" "$port" \
-    "$max_context" "$max_memory" "$max_cache_disk" "$queue_size" "q4h" "$binary" "$@" <<'PY'
+    "$max_context" "$max_memory" "$max_cache_disk" "$queue_size" "int8" "$binary" "$@" <<'PY'
 import argparse
 import os
 import socket
@@ -37,8 +37,8 @@ from server import serve_options
 parser = argparse.ArgumentParser(
     prog="tielcoder35ba3bq4xlsplash.sh",
     description="Tiel Coder 35B-A3B UD-Q4_K_XL with automatic expert memory",
-    epilog="Defaults: context=262144, KV=q4h, queue=4, memory=30G, "
-           "expert-memory=auto, SSD cache=50G; lookup, fast-topk and compact off.",
+    epilog="Defaults: context=262144, KV=int8, queue=4, memory=30G, "
+           "expert-memory=auto, SSD cache=50G.",
 )
 parser.add_argument("--port", type=int, default=int(port))
 parser.add_argument("--binary", default=binary)
@@ -49,8 +49,6 @@ parser.set_defaults(
     max_cache_disk=serve_options.parse_max_cache_disk(cache_disk),
     queue_size=int(queue), kv_format=kv_format, no_webui=True,
     expert_memory=serve_options.parse_expert_memory("auto"),
-    prompt_lookup="off", fast_topk="off", compact_draft_head="off",
-    experimental_quantized_ffn="off",
 )
 args = parser.parse_args(sys.argv[12:])
 serve_options.check_serve_arguments(parser, args)

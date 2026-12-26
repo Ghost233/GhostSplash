@@ -16,7 +16,6 @@ from dev.tests.server_fixtures import (
     main_args,
     unprepared_hold,
 )
-from install import families
 from install.gguf import QWEN35_PATTERN
 from server import constraints as generation_constraints
 from server import server
@@ -189,12 +188,7 @@ class TokenizerLoadingTests(unittest.TestCase):
                 "parse_args",
                 return_value=main_args(model_root=str(directory.parent)),
             ),
-            mock.patch.object(
-                server.assembly, "hold", return_value=(directory.parent, object())
-            ),
-            mock.patch.object(
-                server.assembly, "family", return_value=families.named("Qwen3.8-27B")
-            ),
+            unprepared_hold(),
             mock.patch.object(server, "_raise_descriptor_limit"),
             mock.patch.object(server.signal, "signal"),
             mock.patch.object(server.signal, "pthread_sigmask"),
@@ -237,18 +231,14 @@ class TokenizerLoadingTests(unittest.TestCase):
                         original.encode(text, add_special_tokens=False).ids,
                     )
 
-    def test_other_model_types_keep_transformers_detection(self):
+    def test_all_local_models_keep_their_published_split_pattern(self):
         for model_type in ("mistral", "custom", None):
             with self.subTest(model_type=model_type), TemporaryDirectory() as directory:
                 root = Path(directory) / "tokenizer"
                 root.mkdir()
                 original = self.fixture(root, model_type)
                 loaded, warning = self.load_at_startup(root)
-                if model_type is None:
-                    warning.assert_not_called()
-                else:
-                    warning.assert_called_once()
-                    self.assertIn("incorrect regex pattern", warning.call_args.args[0])
+                warning.assert_not_called()
                 self.assertEqual(
                     loaded.backend_tokenizer.pre_tokenizer.__getstate__(),
                     original.pre_tokenizer.__getstate__(),

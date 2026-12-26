@@ -27,17 +27,16 @@ enum class WarmupStepStatus { Pending, Complete, MemoryLimited, Prepared };
 
 struct WarmupReport {
   WarmupStepStatus maximumPrefill = WarmupStepStatus::Pending;
-  // A prefill of each class of chunk (ops::ExecutionPlans::prefillRowClasses).
+  // One per class of ops::ExecutionPlans::prefillRowClasses.
   WarmupStepStatus prefillRowClasses = WarmupStepStatus::Pending;
   std::array<WarmupStepStatus, model::ExecutionLimits::maximumBatchWidth>
       decodeBatches{};
   WarmupStepStatus compositeStateRestore = WarmupStepStatus::Pending;
-  // Exact executor-selected kernel geometry for the fixed 2048-row path.
+  // The executor's kernel geometry for the 2048-row path.
   std::string maximumPrefillDetail;
 };
 
-// What the start fixed, which every status document reports: held by
-// reference, so a StatusStart lives no longer than the values it names.
+// What the start fixed; holds references, so it must not outlive the values it names.
 struct StatusStart final {
   const EngineMemoryPlan &plan;
   const RuntimeCacheIdentity &cacheIdentity;
@@ -45,16 +44,13 @@ struct StatusStart final {
   const MemoryAuditResult &memoryAudit;
 };
 
-// One sample of the serving runtime, taken on the loop thread.
 struct RuntimeFeatureSnapshot final {
   std::string drafter = "none";
   uint32_t draftLayers = 0, draftBlockSize = 0, draftTokens = 0;
-  uint64_t ffnCacheBytes = 0;
 };
 
+// One sample of the serving runtime, taken on the loop thread.
 struct StatusSample final {
-  // A spill-capable target's KV on the SSD cache (kv_spill): what the cache
-  // holds and did, and its readers' memory and reads.
   struct KvSpill final {
     KvSpillSnapshot cache;
     std::optional<model::KvBlockCacheStats> blockCache;
@@ -68,14 +64,12 @@ struct StatusSample final {
   model::ModelTelemetry telemetry;
   metal::MetalMemoryStats metalMemory;
   bool metalHealthy = true;
-  // Why Metal failed; empty while it is healthy.
+  // Empty while it is healthy.
   std::string metalFailureReason;
-  // metal::MetalBackend::pipelinesCreatedWhileServing.
   uint64_t pipelinesCreatedWhileServing = 0;
   MemoryGovernorSnapshot memoryGovernor;
   AneFfnSnapshot aneFfn;
   ThermalState thermalState = ThermalState::Nominal;
-  // The loop's longest tick, which its transport measures.
   double loopMaxTickMilliseconds = 0.0;
   std::optional<model::SparseRowStats> streamedTable;
   std::optional<model::ExpertStoreStats> streamedExperts;
@@ -86,7 +80,7 @@ struct StatusSample final {
   model::SlotFileDamage cacheDamage{};
 };
 
-// Single source for /status and native protocol status events.
+// Serves both /status and the protocol's status events.
 [[nodiscard]] std::string runtimeStatusJson(const StatusStart &start, const StatusSample &sample);
 
 } // namespace splash::engine

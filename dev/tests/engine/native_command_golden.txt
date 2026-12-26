@@ -20,7 +20,6 @@ persistent_auto | --persistent-cache | auto auto --persistent-cache on
 persistent | --max-cache-disk 5G --persistent-cache | auto auto 5368709120 --persistent-cache on
 persistent_dir | --max-cache-disk 5G --persistent-cache --cache-dir /srv/cache | auto auto 5368709120 --persistent-cache on --cache-dir /srv/cache
 bf16 | --kv-format bf16 | auto auto --kv-format bf16
-q4h | --kv-format q4h | auto auto --kv-format q4h
 nvfp4 | --kv-format nvfp4 | auto auto --kv-format nvfp4
 q4_gs32_zpf16 | --kv-format q4_gs32_zpf16 | auto auto --kv-format q4_gs32_zpf16
 disk_bf16 | --max-cache-disk 5G --kv-format bf16 | auto auto 5368709120 --kv-format bf16
@@ -40,12 +39,6 @@ video_muse_glimmer |  | auto auto --max-video-bytes 1445068800
 idle_sleep | --allow-idle-sleep | auto auto --idle-sleep allow
 disable_ane | --disable-ane | auto auto --ane off
 recalibrate_ane | --recalibrate-ane | auto auto --ane-calibration again
-ane_fixed | --ane-ffn-share 0.5 --ane-ffn-minimum-rows 512 | auto auto --ane-ffn-share 0.5 --ane-ffn-minimum-rows 512
-ane_gpu | --ane-ffn-share 0 | auto auto --ane-ffn-share 0.0
-ane_recovery | --ane-power-recovery on --ane-recovery-idle-watts 0.02 | auto auto --ane-power-recovery on --ane-recovery-idle-watts 0.02
-ane_reference_auto | --ane-power-reference auto | auto auto --ane-power-reference auto
-ane_reference_manual | --ane-power-recovery on --ane-power-reference 6 --ane-recovery-max-power-percent 50 | auto auto --ane-power-recovery on --ane-power-reference 6.0 --ane-recovery-max-power-percent 50.0
-features_off | --ane-power-recovery off --ane-power-reference off | auto auto
 activations_bf16 | --activations bf16 | auto auto --activations bf16
 activations_auto | --activations auto | auto auto --activations auto
 verify_rows_all | --verify-rows all | auto auto --verify-rows all

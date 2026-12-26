@@ -23,8 +23,6 @@ def configuration_lines(args):
         "ple_memory",
         "sparse_kv_memory",
         "max_context",
-        "ane_ffn_share",
-        "ane_ffn_minimum_rows",
         "default_reasoning_effort",
     }
     for option in SERVE_OPTIONS:
@@ -70,41 +68,6 @@ def effective_lines(status, readiness, args=None):
         f"  ANE = {ane_state}; share={ane.get('share', 'unknown')}; "
         f"minimum_rows={ane.get('minimum_rows', 'unknown')}; reason={_text(ane.get('reason') or 'none')}"
     )
-    reference = ane.get("power_reference", {})
-    valid = reference.get("valid")
-    reference_state = (
-        "valid"
-        if valid is True
-        else "unavailable"
-        if valid is False
-        else "off / unreported"
-    )
-    yield (
-        f"  ANE power reference = {reference_state}; watts={reference.get('reference_watts', 'unknown')}; "
-        f"reason={_text(reference.get('reason') or 'none')}"
-    )
-    recovery = ane.get("recovery", {})
-    phase = recovery.get("phase", "unknown")
-    recovery_state = "off / unreported"
-    if recovery.get("enabled") is True:
-        needs_reference = (
-            args is None or args.ane_recovery_max_power_percent is not None
-        )
-        unavailable = phase in (
-            "unavailable",
-            "reference_unavailable",
-            "fault_stopped",
-            "unknown_power",
-        )
-        recovery_state = (
-            "unavailable"
-            if unavailable or (needs_reference and valid is False)
-            else "on"
-        )
-    yield (
-        f"  ANE recovery = {recovery_state}; phase={_text(phase)}; "
-        f"reason={_text(recovery.get('reason') or 'none')}"
-    )
 
     identity = status.get("identity", {})
     yield f"  KV = {_text(identity.get('kv', {}).get('format', 'unknown'))}"
@@ -125,10 +88,6 @@ def effective_lines(status, readiness, args=None):
     yield f"  Metal allocated = {actual.get('allocated_bytes', 'unknown')} bytes"
     footprint = (governor.get("host_telemetry") or {}).get("phys_footprint_bytes")
     yield f"  Process physical footprint = {'unknown' if footprint is None else footprint} bytes"
-    if status.get("model_kind") == "modern-bert":
-        encoder = status.get("features", {}).get("encoder_option_queries")
-        yield f"  Encoder option queries = {'on' if encoder is True else 'off' if encoder is False else 'unknown'}"
-        yield "  Encoder state = full bidirectional sequence; causal prefix cache off"
     features = status.get("startup_features", {})
     drafter = features.get("drafter", "unknown")
     draft_state = (
@@ -141,7 +100,6 @@ def effective_lines(status, readiness, args=None):
     )
     yield f"  Prefill block = {features.get('prefill_token_budget', 'unknown')} tokens (compiled)"
     yield f"  Prefill warmup geometry = {_text(status.get('warmup', {}).get('detail', 'unknown'))}"
-    yield f"  FFN FP16 cache = {features.get('ffn_cache_bytes', 'unknown')} bytes"
 
 
 def failure_line(stage, error, args):

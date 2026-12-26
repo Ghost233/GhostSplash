@@ -15,7 +15,7 @@ class ExpertPleCalibrationTests(unittest.TestCase):
         )
         status["transport"] = {"restarts": 0}
         status["identity"]["kv"].update(
-            format="q4h", quantization="symmetric_int4_hadamard", scale_type="float32"
+            format="int8", quantization="symmetric_int8", scale_type="float32"
         )
         return status
 

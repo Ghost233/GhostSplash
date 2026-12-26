@@ -23,27 +23,22 @@ GhostSplash 是基于 [incoai/splash](https://github.com/incoai/splash) 的个�
 BF16/F16 张量、融合 MoE gate/up 专家和 Q5_0/Q5_1 支持，具体范围见
 [开发文档](docs/models.md#gguf-targets)。本分支仅保留仍有必要的独有功能与测试。
 1.4.0 的 Flash Next、YaRN、SSD 专家流式加载和稀疏 KV 溢出也采用上游实现。
-本地继续保留 4B、Kev、D3 和 ModernBERT 支持、可选 KV 格式、ANE 恢复及独立功能开关。
+推理内核与算子采用 Splash 1.9.2。保留 GhostModelDeck 的运行时查询、操作追踪与取消、零输出预填充和启动报告。更新时请同时更新 Python 服务和原生引擎。
 
 ### 本地模型启动器
 
 本地启动脚本复用 LM Studio 模型目录，并为不同模型保留独立配置。
-目前保留 7 个模型的 9 个 `.sh` 启动脚本：
+以下是部分启动入口。Qwen4-35B-A3B 可用 `nvfp4`，Muse Glimmer 可用 `q4_gs32_zpf16`，其他模型优先使用 `int8`。
 
 | 模型 | 启动脚本 |
 | --- | --- |
 | Swift 1.5 Qwen3.8 27B IQ3_S | [swift1527bsplash.sh](swift1527bsplash.sh) / [swift1527biq3ssplash.sh](swift1527biq3ssplash.sh) |
 | Tiel MiniPlus | [tielminiplus35ba3bsplash.sh](tielminiplus35ba3bsplash.sh) |
-| Qwen3.5 4B | [qwen3.54bsplash.sh](qwen3.54bsplash.sh) / [qwen3.54bdflashsplash.sh](qwen3.54bdflashsplash.sh) |
 | Qwen3.8 27B MLX 4-bit | [qwen3827bmlx4bitsplash.sh](qwen3827bmlx4bitsplash.sh) |
-| D3 lite | [d3litesplash.sh](d3litesplash.sh) |
-| D3 mini | [d3minisplash.sh](d3minisplash.sh) |
 | Swift 1.5 Flash Next Q2_0 | [swift15flashnextsplash.sh](swift15flashnextsplash.sh) |
 
-Swift 1.5 Flash Next 入口默认使用 Q4H 稀疏 KV、262144 上下文和 30 GiB 内存预算。
+Swift 1.5 Flash Next 入口默认使用 INT8 稀疏 KV、262144 上下文和 30 GiB 内存预算。
 可通过 `--kv-format int8` 或 `--kv-format bf16` 切换 KV 格式。
-Q4H 使用 H256 Q/K、H64 V 及 FP32 scale，覆盖内存、块缓存和 SSD 暂存路径。
-布局与验证范围见 [Flash Next Q4H 说明](docs/flash-next-q4h-2026-10-21.md)。
 专家和 PLE 缓存默认由内存规划器决定。可用 `--expert-memory off` 将专家权重全量驻留，
 或用 `--ple-memory 128M` 将 PLE 表留在 SSD 并限制行缓存。
 `--ple-memory off` 会加载整张 PLE 表。草稿使用本机 Q8_0 GGUF 转换出的 BF16 文件。
@@ -57,44 +52,23 @@ Q4H 使用 H256 Q/K、H64 V 及 FP32 scale，覆盖内存、块缓存和 SSD 暂
 sh swift15flashnextsplash.sh
 ```
 
-两个 Qwen3.5 4B 入口默认开启 `--experimental-quantized-ffn on`，
-保留量化 FFN 权重，不建立整层常驻 FP16 FFN 缓存。
-可传 `--experimental-quantized-ffn off` 关闭；使用旧 `--baseline` 构建时也必须关闭。
-其余入口显式设置为 `off`：该实验仅支持普通 Qwen3.5 4B 生成，
-27B 和 Tiel 原本就不建立这份 4B FFN 缓存。
-
 Swift 27B 的单请求 Dense 入口为 [swift27bdense.command](swift27bdense.command)。
-默认 Q4H KV、并发 1，复用上述 IQ3_S-mtp 文件和本机已缓存的配套 DFlash2。
+默认 INT8 KV、并发 1，复用上述 IQ3_S-mtp 文件和本机已缓存的配套 DFlash2。
 文件实际采用混合权重量化，启动器保持各张量的原始格式；GGUF 的 MTP 层未参与运行。
-Lookup 和 compact 各有独立开关，fast top-k 默认关闭：
 
 ```sh
 sh swift27bdense.command
-sh swift27bdense.command --kv-format int8 --prompt-lookup off --compact-draft-head off
+sh swift27bdense.command --kv-format int8
 ```
 
-`--kv-format` 只切换 KV 缓存，支持 BF16、INT8、Q4_0、Q4_0 unrotated 和 Q4H。
-Compact 需要匹配模型的排名文件；未准备时会回退完整输出头。
+`--kv-format` 只切换 KV 缓存，支持 BF16 和 INT8。
 普通服务使用当前引擎的 prefill 和 ANE 规划。
-本轮测试的固定尾段 splits=16、ANE share=0.5 和阈值 512 行由测试入口设置。
-五种 KV、32K 输入和 16K 实际输出的测试方式见 [Swift KV 测试说明](dev/benchmarks/docs/swift27b-kv.md)。
-
-旧 Splash 模型包已不受新版运行时支持，对应的两个 Qwen 启动器已删除。
-Bonsai、Swift Bonsai、Ornith、Qwen Distill 和普通 Tiel 的本地模型目录已删除，
-对应启动器也已移除。历史测速记录保留。
-
 本地启动器默认使用当前 checkout 的 `build/splash`；支持 `--binary` 的入口仍可显式指定构建。
 切回 `ghost` 后的产物迁移、验证与 worktree 保全说明见
 [整合记录](docs/ghost-worktree-integration-2026-10-15.md)。
 
 脚本中的模型路径、监听地址、端口和内存配置来自个人环境，使用前需要按本机修改。
-启动器监听 `0.0.0.0`（所有 IPv4 网卡），本机使用 `http://127.0.0.1:端口`，
-局域网或虚拟机使用这台 Mac 当前可达的 IP；不再依赖固定的虚拟网桥地址。
-所有自建启动器默认传入 `--no-webui`，关闭内置聊天页面，只提供 API，
-本机 API 地址为 `http://127.0.0.1:端口/v1`。
 模型权重、Python 虚拟环境、生成的模型安装目录和编译产物不随 Git 分支迁移。
-Coder390、Julia、Laya、Kev 和两个 MiniPlus V3 模型的本地权重已删除，
-对应启动器已移除。历史记录和 draft 转换工具保留：
 
 ```bash
 .venv/bin/python dev/tools/dequantize_coder390_dflash2.py /path/to/fp8-source \
@@ -103,15 +77,6 @@ Coder390、Julia、Laya、Kev 和两个 MiniPlus V3 模型的本地权重已删�
 
 启动器回归测试使用 `.venv/bin/python -m unittest dev.tests.install.test_local_launchers`，
 覆盖 GGUF 首次安装、已有安装复用、错误模型记录拒绝、模板适配和服务参数。
-
-### D3 决策模型
-
-新增 [d3litesplash.sh](d3litesplash.sh) 和 [d3minisplash.sh](d3minisplash.sh)，
-加载本地 D3 lite BF16 和 D3 mini Q4_K_M。默认上下文容量 262144、Q4H KV，
-通过 `/v1/systemone` 返回决策概率。此路径支持 D3 lite 的完整 BF16 GGUF，
-使用非因果 attention 和因果 GDN，不启用 drafter 或生成专用功能。
-默认端口分别为 8016 和 8017，监听 `127.0.0.1`。
-实现边界、验证及性能记录见 [D3 接入说明](docs/d3-integration-2026-10-19.md)。
 
 ### 模板与 draft 适配
 
@@ -126,7 +91,7 @@ Coder390、Julia、Laya、Kev 和两个 MiniPlus V3 模型的本地权重已删�
 
 ### MoE 内存管理
 
-`ghost` 使用 Splash 1.6 的内存规划和压力回收。自动专家缓存可随系统余量缩容和恢复，
+`ghost` 使用 Splash 1.9.2 的内存规划和压力回收。自动专家缓存可随系统余量缩容和恢复，
 手动专家与 PLE 缓存分别使用 `--expert-memory SIZE` 和 `--ple-memory SIZE`。
 迁移说明和原实验记录见 [MoE 内存管理](docs/moe-memory-control.md)。
 
@@ -160,7 +125,7 @@ sh tielminiplus35ba3bsplash.sh
 
 `build-local.sh` 是标准本地构建入口。脚本定位到自身所在的仓库，
 准备 Python 环境，以 4 个并行任务编译，并核对构建身份。
-草稿块固定为 8，环境和产物统一保存在当前仓库：
+环境和产物保存在当前仓库。
 
 | 内容 | 固定路径 |
 | --- | --- |
@@ -170,8 +135,7 @@ sh tielminiplus35ba3bsplash.sh
 | 构建身份 | `build/engine/build-identity.json` |
 
 更新源码后，重跑同一个命令即可。模型安装和服务启动使用各自的启动器。
-GhostModelDeck 的 `Splash (source checkout)` 应登记当前仓库根目录，
-本机路径为 `/Users/ghost233/Ghost233Code/GhostSplash`。
+GhostModelDeck 的 `Splash (source checkout)` 应登记当前仓库根目录。
 引用已删除 worktree 或指向旧 worktree 的 `.tooling` 条目，需要更新为这个目录。
 
 运行检查使用 `make check test-sanitizers`，详细构建和模型准备方式见
@@ -309,8 +273,9 @@ up to 1,048,576 tokens when memory permits. To override a setting, pass it to
 | `--max-cache-disk 16G` | Cap the SSD cache (auto: up to 32 GiB). Use `0` to disable. |
 | `--persistent-cache` | Keep the SSD cache across restarts. Off by default. |
 
-Qwen4-35B-A3B, Inkling-2-Mini and Muse Glimmer default to BF16 activations.
-Other models use `auto`. Eligible models use the Neural Engine for prefill
+On M5 and later Macs, Splash reads prompts with
+[INT8 activations](docs/server.md#activation-precision) where the weights allow
+it, except on Inkling-2-Mini. Eligible models use the Neural Engine for prefill
 when faster.
 
 The server listens on localhost without authentication by default. For LAN
@@ -377,7 +342,7 @@ ship precompiled, with no Xcode or local tuning required.
 
 ## More
 
-- [What’s new in Splash 1.9.1](docs/release-notes/1.9.1.md)
+- [What’s new in Splash 1.9.2](docs/release-notes/1.9.2.md)
 - [Documentation](docs/README.md): configuration, API, internals, building, and testing.
 - [Issues and feedback](https://github.com/incoai/splash/issues)
 - [Apache-2.0](LICENSE). GGUF kernels include MIT-licensed material from

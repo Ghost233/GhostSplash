@@ -2,7 +2,7 @@
 #include "metal/kernels/common/draft_context_kv.h"
 #include "metal/kernels/common/draft_context_window.h"
 
-// A grid of (row, KV head) tasks of a draft of KVHeads KV heads.
+// The grid is (row, KV head).
 template <uint KVHeads, class Epsilon>
 inline void prefill_draft_context_kv_body(
     device const bfloat *context_kv, device const bfloat *k_norm,
@@ -19,8 +19,7 @@ inline void prefill_draft_context_kv_body(
       context_kv + ulong(row) * RowWidth, k_norm,
       rope_cos + ulong(row) * SPLASH_DRAFT_ROPE_PAIRS,
       rope_sin + ulong(row) * SPLASH_DRAFT_ROPE_PAIRS, keys, values,
-      params.start_position + row, params.capacity, params.sliding_window,
-      task % KVHeads, thread_index, lane,
+      params.start_position + row, task % KVHeads, thread_index, lane,
       simd_group, reductions, normalized);
 }
 
@@ -43,8 +42,7 @@ inline void prefill_draft_context_kv_body(
         thread_index, lane, simd_group, reductions, normalized);               \
   }
 
-// Each pair's, and the first pair's for the key norm of epsilon 1e-5 as well
-// (_e5, metal/abi/DraftAttention.h).
+// _e5: the key norm of epsilon 1e-5 (metal/abi/DraftAttention.h).
 #define SPLASH_PREFILL_DRAFT_CONTEXT_KV_PAIR(q, kv, suffix, kv_suffix)        \
   SPLASH_PREFILL_DRAFT_CONTEXT_KV(prefill_draft_context_kv##kv_suffix, kv, RmsEpsilon)
 SPLASH_DRAFT_HEAD_PAIRS(SPLASH_PREFILL_DRAFT_CONTEXT_KV_PAIR)

@@ -21,7 +21,7 @@ import time
 driver = sys.argv[1]
 format_parser = argparse.ArgumentParser(add_help=False)
 format_parser.add_argument(
-    "--kv-format", choices=("int8", "bf16", "q4_0", "q4_0_unrotated", "q4h"), default="int8"
+    "--kv-format", choices=("int8", "bf16"), default="int8"
 )
 format_args, bench_args = format_parser.parse_known_args(sys.argv[2:])
 sys.argv = [driver, *bench_args]

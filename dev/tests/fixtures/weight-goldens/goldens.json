@@ -47,14 +47,5 @@
     "draft/layer-1.bin": "251c109c5eb6171450d65f640f7bb64a8a2302dcd505eaba446101528341896f",
     "draft/model.bin": "f7668ca67754d696e89ee19793e726a5abf8db7b8e9d2ee68f9f03bb504da729"
   },
-  "vision_image": "f1a165335c42384479f73d83e69146cfa46d4964d66ed13c663b158fed08cdd5",
-  "standard_draft_images": {
-    "draft/layer-0.bin": "bd98b727b789bc97c6d94ffcad551a4419a5318e419343d1227e7fa8bd87b271",
-    "draft/layer-1.bin": "0882b49dc6c6c5e37da831b952fe2dc2bc1099045e2ea9d2fd83e9ee75a7ee22",
-    "draft/layer-2.bin": "ffdc518780c0433beda9d774eb8b951fbb04f953e7d295f0a44a98fd6d4842d6",
-    "draft/layer-3.bin": "adb6e6ec4a588d431bf097ffca4bd94bd02979cb97fdb33f5c9e80475a248c00",
-    "draft/layer-4.bin": "3eb2a668126ce40c1eb7070230c49eb652a80580bca95f5179a6c9868bfcf6fe",
-    "draft/layer-5.bin": "da5fb74273728c98740899b7aecaacf92e12cb896c92319457f78bacaa111c9d",
-    "draft/model.bin": "b4ffbf616640eb509f1ef002b4ddf42d3166f68e92f77e8c7680be917bca5c95"
-  }
+  "vision_image": "f1a165335c42384479f73d83e69146cfa46d4964d66ed13c663b158fed08cdd5"
 }

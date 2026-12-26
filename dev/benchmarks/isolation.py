@@ -16,13 +16,10 @@ import uuid
 from contextlib import contextmanager
 from pathlib import Path
 
-from dev.benchmarks import qwen4b_matrix as matrix
-
 # Keep the existing lock path shared by tools in other worktrees.
 DEVICE_LOCK = Path(tempfile.gettempdir()) / "splash-qwen4b-ffn-device.lock"
 CATEGORIES = (
     "target_source_weights_bytes",
-    "ffn_fp16_cache_bytes",
     "draft_weights_bytes",
     "vision_weights_bytes",
     "state_bytes",
@@ -56,7 +53,7 @@ def device_lock():
         try:
             fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError as error:
-            raise matrix.MatrixError(
+            raise RuntimeError(
                 "experiment device lock is held by another profile/worktree"
             ) from error
         yield
@@ -91,13 +88,10 @@ def environment(
             "splash",
             "backend-benchmark",
             "model-runtime-oracle",
-            "qwen4b-matrix-native",
             "gguf-projection-benchmark",
             "gguf-moe-benchmark",
             "decode-profile",
             "attention-sweep",
-            "qwen4b-operator-candidates",
-            "drafter-fc-precision-benchmark",
         }
         if not inference and not native:
             continue
@@ -144,6 +138,11 @@ def environment(
     }
 
 
+def require(condition, message):
+    if not condition:
+        raise RuntimeError(message)
+
+
 def require_idle(
     *,
     ignore_gpu_utilization=False,
@@ -160,11 +159,11 @@ def require_idle(
                 allow_concurrent_inference=allow_concurrent_inference,
             )
         )
-        matrix.require(
+        require(
             not snapshot["busy_pids"],
             f"external inference active: {snapshot['busy_pids']}",
         )
-        matrix.require(
+        require(
             ignore_gpu_utilization
             or (
                 snapshot["gpu_utilization_percent"] is not None
@@ -199,7 +198,7 @@ def checked_process(
     signal.signal(signal.SIGTERM, terminated)
     try:
         with device_lock():
-            matrix.require(
+            require(
                 correctness
                 or (allow_inference_pid is None and not allow_concurrent_inference),
                 "parallel inference is correctness-only",

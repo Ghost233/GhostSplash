@@ -1,11 +1,11 @@
 #include "ops/AneFfnMeasurement.hpp"
 
 #include "AwakeClock.hpp"
-#include "StderrLine.hpp"
 
 #include <algorithm>
-#include <thread>
+#include <chrono>
 #include <cstring>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -14,15 +14,10 @@
 namespace splash::ops::ane_ffn {
 namespace {
 
-// The layers time() and chunks() spread over the model; each of their
-// commands takes all but the last, which gives the last one's next weights
-// to stage.
+// Each command takes all but the last, which gives the one before it weights to stage.
 constexpr uint32_t kSampledLayers = 5;
-// The runs of each command.
 constexpr uint32_t kRuns = 3;
 
-// The median of kRuns of `run`'s milliseconds, which passes over a first run
-// that wires a function.
 double median(const std::function<double()> &run) {
   std::array<double, kRuns> runs{};
   for (double &milliseconds : runs) milliseconds = run();
@@ -39,27 +34,16 @@ Measurement::Measurement(metal::MetalBackend &backend, const Linear &linear, std
       linear_(linear) {
   if (const char *reason = AneFfn::unsupported(layers)) throw std::invalid_argument(reason);
   if (layers.size() < 2) throw std::invalid_argument("ANE FFN split timed on fewer than two layers");
-  // Timing does not depend on the values, but on their being finite.
+  // Timing depends on the values only in their being finite.
   AneFfn::fillNormalized(ffn_.normalized);
   for (const metal::MetalBuffer &buffer : hidden_)
     if (void *data = buffer.contents()) std::memset(data, 0, buffer.sizeBytes());
 }
 
-// Commands of layers in the order a prefill runs them. Each split layer
-// follows the GPU alone's FFN of the same layer into the other hidden rows,
-// which stands in for the mixer before it in a prefill: the ANE idles as long
-// between its evaluations, and a layer that hands its inputs to the ANE after
-// little GPU work can start the next command buffer late, by tens of
-// milliseconds at random on the M5 Max with Qwen3.8-27B resident, which would
-// time Metal's scheduling instead. `standIn`, the GPU's layer alone of those
-// rows timed alike, takes away the stand-in and with it the command's
-// submission. Each command takes `count` layers from the first, over which
-// the jitter of the handoffs and the staging of the first layer's weights,
-// which a prefill's command does once, average out, and the median of kRuns
-// gives a layer's milliseconds. Each layer timed stages the next one's
-// weights.
+// Milliseconds a layer over `count` layers, the median of kRuns. With `split`, the GPU's FFN runs before each split
+// layer in place of a prefill's mixer, and `standIn`, its time alone, is taken away.
 double Measurement::layer(std::span<const SwiGluProjections> layers, uint32_t count, uint32_t rows, AneFfn *split,
-                          double standIn) {
+                          std::optional<double> standIn) {
   if (!count || count >= layers.size()) throw std::invalid_argument("ANE FFN layers timed without one to stage");
   const auto command = [&] {
     metal::CommandGraph graph;
@@ -77,22 +61,19 @@ double Measurement::layer(std::span<const SwiGluProjections> layers, uint32_t co
     const auto start = AwakeClock::now();
     if (split) {
       static_cast<void>(split->commit(graph, {}).wait());
-      if (!split->completed())
+      const std::optional<ane::Handoff::Ran> ran = split->completed();
+      if (!ran)
         throw ane::Refused("ANE FFN split of " + std::to_string(rows) + " rows failed (" + split->reason() + ")");
+      if (!standIn) return std::chrono::duration<double, std::milli>(ran->total).count() / count;
     } else {
       static_cast<void>(backend_.submitCommandAsync(graph.command()).wait());
     }
     return millisecondsSince(start) / count;
   };
-  return usable(median(command) - standIn);
+  return usable(median(command) - standIn.value_or(0.0));
 }
 
-// Commands of all but the last of `layers` and of the first alone, of the
-// split's GPU part of full chunks, the median of kRuns each: their
-// difference cancels each command's fixed costs, its submission and the
-// staging of its first layer's weights, which a prefill's command does once
-// for all its layers: about 1 ms a command on an M5 Max, against a GPU part
-// of 5-12 ms a layer.
+// The difference of a command of all but the last layer and one of the first cancels a command's fixed costs.
 double Measurement::gpuPart(std::span<const SwiGluProjections> layers, AneFfn &split) {
   const auto command = [&](uint32_t count) {
     return median([&] {
@@ -132,82 +113,15 @@ Readers Measurement::readers(std::span<const SwiGluProjections> layers, std::uni
           [this, layers](uint32_t rows) { return layer(layers, kCount, rows); },
           [this, layers, &split](uint32_t rows, double standIn) {
             return layer(layers, kCount, rows, split.get(), standIn);
-          }};
+          },
+          [this, layers, &split](uint32_t rows) { return layer(layers, kCount, rows, split.get(), std::nullopt); }};
 }
 
-// Manual recovery measures the live split on the model’s first layers.
-constexpr uint32_t kRecoveryCommandRows = 2 * AneFfn::kMaximumRows;
-
-std::array<ChunkTimings::Gpu, 2> Measurement::gpuBaseline() {
-  const auto gpu = [&](uint32_t rows) {
-    const uint32_t count = static_cast<uint32_t>(std::clamp<size_t>(kRecoveryCommandRows / rows, 1, layers_.size() - 1));
-    return ChunkTimings::Gpu{rows, layer(layers_, count, rows)};
-  };
-  return {gpu(AneFfn::kMinimumRows), gpu(AneFfn::kMaximumRows)};
-}
-
-double Measurement::probe(AneFfn &split, double gpuAlone) {
-  const auto steps = split.steps(AneFfn::kMaximumRows);
-  const uint32_t rows = split.firstStepRows(AneFfn::kMaximumRows);
-  const uint32_t count = static_cast<uint32_t>(std::clamp<size_t>(kRecoveryCommandRows / rows, 1, layers_.size() - 1));
-  if (!split.begin(steps)) throw std::runtime_error("ANE recovery split stopped");
-  const double alone = rows == AneFfn::kMaximumRows ? gpuAlone : layer(layers_, count, rows);
-  return layer(layers_, count, rows, &split, alone) / alone;
-}
-
-ane::PowerReference Measurement::powerReference(AneFfn &split) {
-  const auto seconds = [] { return std::chrono::duration<double>(AwakeClock::now().time_since_epoch()).count(); };
-  ane::PowerMonitor monitor;
-  monitor.active(true);
-  // Allow the counter's first unknown sample and two one-second background intervals.
-  const auto warm = AwakeClock::now() + std::chrono::milliseconds(2200);
-  while (AwakeClock::now() < warm) {
-    if (interrupted_ && interrupted_()) throw ane::Interrupted("ANE power-reference startup interrupted");
-    std::this_thread::sleep_until(std::min(warm, AwakeClock::now() + std::chrono::milliseconds(100)));
-  }
-  double background = -1;
-  for (const auto &s : monitor.samples())
-    if (s.watts) background = std::max(background, *s.watts);
-  if (background < 0 || background > 0.05) {
-    ane::PowerReference unavailable;
-    unavailable.source = "auto_ffn";
-    unavailable.reason = background < 0 ? monitor.reason() : "background ANE load was not quiet";
-    if (background >= 0) unavailable.backgroundWatts = background;
-    return unavailable;
-  }
-  const double begin = seconds();
-  const auto steps = split.steps(AneFfn::kMaximumRows);
-  const uint32_t rows = split.firstStepRows(AneFfn::kMaximumRows);
-  const uint32_t count = static_cast<uint32_t>(std::min<size_t>(8, layers_.size()));
-  while (seconds() - begin < 5.0) {
-    if (interrupted_ && interrupted_()) throw ane::Interrupted("ANE power-reference startup interrupted");
-    if (!split.begin(steps)) throw std::runtime_error("ANE power-reference split stopped");
-    std::memset(hidden_[0].contents(), 0, hidden_[0].sizeBytes());
-    metal::CommandGraph graph;
-    for (uint32_t i = 0; i < count; ++i) {
-      split.add(graph, i, ffn_, hidden_[i & 1], hidden_[(i & 1) ^ 1], rows);
-      split.join(graph);
-    }
-    static_cast<void>(split.commit(graph, {}).wait());
-    if (!split.completed()) throw std::runtime_error("ANE power-reference work failed: " + split.reason());
-  }
-  const auto observations = monitor.samples();
-  const double end = seconds();
-  for (const auto &sample : observations)
-    if (sample.watts && sample.measuredAtSeconds >= begin)
-      logLine("Neural Engine loaded-power sample: ", *sample.watts, " W over ", sample.intervalSeconds,
-              " s; full load interval=", sample.measuredAtSeconds - sample.intervalSeconds >= begin && sample.measuredAtSeconds <= end);
-  auto report = ane::summarizePowerReference(observations, begin, end, background);
-  report.share = split.share(steps);
-  report.rows = rows;
-  return report;
-}
-
-Timings Measurement::time() {
+Timings Measurement::timeWithin(uint32_t most) {
   const std::vector<SwiGluProjections> layers = sampled();
   std::unique_ptr<AneFfn> split;
   const uint32_t units = AneFfn::units(layers_);
-  return ane_ffn::time(units, AneFfn::kMaximumRows, readers(layers, split), AneFfn::limitedUnits(units));
+  return ane_ffn::time(units, AneFfn::kMaximumRows, readers(layers, split), std::min(most, AneFfn::limitedUnits(units)));
 }
 
 Timing Measurement::time(uint32_t aneUnits) {
@@ -216,17 +130,7 @@ Timing Measurement::time(uint32_t aneUnits) {
   return ane_ffn::time(aneUnits, AneFfn::units(layers_), AneFfn::kMaximumRows, readers(layers, split));
 }
 
-// On the layers time() timed, as many to a command, so that the splits
-// calibration compares (slowerNowhere) are timed where it fitted them. Six
-// calibrations of Qwen3.8-27B MLX 4-bit on an M5 Max timed each function's
-// split layer within a range of 6.1% of its mean (3.2% the median function)
-// this way, against 10.9% (3.6%) over the model's first layers at about
-// 4,096 rows of layers to a command, and chose the same 7 units from about
-// the same least rows (842 the median against 833).
-// The GPU alone's line runs through the least rows and a full chunk, which
-// it follows within 1% between them; from 256 rows it moved Qwen3.8-27B MLX
-// 4-bit's least rows on a 20-core M5 Pro from 1.7.0's 533 to 653, a command
-// of 544 to 640 rows 5-12% slower on the GPU alone.
+// Over the layers time() timed, so that the splits calibration compares are timed where it fitted them.
 ChunkTimings Measurement::chunks(AneFfn::Shares shares) {
   const std::vector<SwiGluProjections> layers = sampled();
   const std::array<std::vector<uint32_t>, 2> functionRows = AneFfn::programRows(shares);
@@ -236,12 +140,10 @@ ChunkTimings Measurement::chunks(AneFfn::Shares shares) {
   constexpr uint32_t kCount = kSampledLayers - 1;
   const auto gpu = [&](uint32_t chunk) { return ChunkTimings::Gpu{chunk, layer(layers, kCount, chunk)}; };
   ChunkTimings timings{{gpu(AneFfn::kMinimumRows), gpu(AneFfn::kMaximumRows)}, {}};
-  const auto &[low, high] = timings.gpu;
-  const double slope = (high.milliseconds - low.milliseconds) / (high.rows - low.rows);
+  const Line alone = gpuAlone(timings.gpu);
   for (size_t function = rows.size(); function-- > 0;)
     timings.functions.push_back({function ? rows[function - 1] + 1 : rows.front(), rows[function],
-                                 layer(layers, kCount, rows[function], &split,
-                                       low.milliseconds + slope * (rows[function] - low.rows))});
+                                 layer(layers, kCount, rows[function], &split, alone(rows[function]))});
   return timings;
 }
 

@@ -23,7 +23,7 @@ splash_parse_launcher_options() {
                 shift
                 ;;
             --help|-h)
-                echo "Usage: $0 [--kv-format int8|bf16|q4h]"
+                echo "Usage: $0 [--kv-format int8|bf16]"
                 if [ "${launcher_allow_baseline:-0}" -eq 1 ]; then
                     echo "       $0 --baseline [--kv-format int8|bf16]"
                 fi
@@ -33,7 +33,7 @@ splash_parse_launcher_options() {
         esac
     done
     case "$kv_format" in
-        int8|bf16|q4h) ;;
-        *) echo "--kv-format requires int8, bf16 or q4h" >&2; exit 2 ;;
+        int8|bf16) ;;
+        *) echo "--kv-format requires int8 or bf16" >&2; exit 2 ;;
     esac
 }

@@ -3,7 +3,7 @@ set -eu
 
 # Local encoder decision model. No draft or text-generation resources are enabled.
 repo=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd -P)
-model_dir=/Users/ghost233/.lmstudio/models/ggml-org/Julia-1-GGUF
+model_dir=${HOME}/.lmstudio/models/ggml-org/Julia-1-GGUF
 model_id=ggml-org/Julia-1-GGUF:Q8_0
 host=127.0.0.1
 port=8014

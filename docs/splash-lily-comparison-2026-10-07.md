@@ -66,7 +66,7 @@ Splash 也采用有限模型家族的特化设计。目前本地实现的两个�
 
 ### 已有的共同思路
 
-Splash 已有融合的专家 gate/up、按专家分组复用权重、预填充与验证的不同 tiles、设备相关的矩阵路径、归一化时准备 Q4 operand、INT8 paged KV，以及把 drafting/verification/acceptance 放进完整 command graph 的路径。重新添加相同概念不能构成新的性能收益。[MoE 计划](../runtime/ops/MoE.cpp)、[设备策略](https://github.com/Ghost233/GhostSplash/blob/225fb96838826ebbbda78235c1b62a98782c3a93/dev/benchmarks/device-policy.md)、[已有融合](../dev/benchmarks/remaining-decode-optimizations.md)
+Splash 已有融合的专家 gate/up、按专家分组复用权重、预填充与验证的不同 tiles、设备相关的矩阵路径、归一化时准备 Q4 operand、INT8 paged KV，以及把 drafting/verification/acceptance 放进完整 command graph 的路径。重新添加相同概念不能构成新的性能收益。[MoE 计划](../runtime/ops/MoE.cpp)、[设备策略](https://github.com/Ghost233/GhostSplash/blob/225fb96838826ebbbda78235c1b62a98782c3a93/dev/benchmarks/device-policy.md)、[已有融合](https://github.com/incoai/splash/blob/4250b866/dev/benchmarks/remaining-decode-optimizations.md)
 
 Lily 的“argmax-only”也不能理解成融合了词表投影和 argmax：其代码仍产生完整 F32 logits，再执行 argmax。Splash 对 greedy 请求已有独立 argmax 路径，对采样请求执行概率相关计算，因此“让 Splash greedy 跳过完整 log-probs”不是新发现。[Lily 生成与模型代码](https://github.com/perplexityai/pplx-garden/blob/1ed972ed3f0bd5616c997c9507c25616c63394fc/lily/src/model.rs)、[Splash sampling](../runtime/ops/Sampling.cpp)、[Splash 输出 head](../runtime/model/QwenTarget.cpp)
 
@@ -84,7 +84,7 @@ Lily 来源：[模型融合与分支安排](https://github.com/perplexityai/pplx
 
 Lily 的普通生成路径每轮处理一个新 token。Splash 每个请求每轮验证 8 行：一个 anchor 与七个 proposal；四请求时合计 32 行。专家选择、权重复用及小矩阵尺寸都会变化。针对单行 GEMV 的优势，不一定会在 8/16/24/32 行验证中保留。[Lily 模型图](https://github.com/perplexityai/pplx-garden/blob/1ed972ed3f0bd5616c997c9507c25616c63394fc/lily/src/model.rs)、[Splash 执行几何](../runtime/metal/abi/ExecutionGeometry.h)、[验证图](../runtime/model/QwenTarget.cpp)
 
-Splash 的历史记录提供了一个具体反例：attention 的并行 denominator reduction 虽通过数值测试，却改变了 draft 接受情况，使部分提示的整体吞吐下降，因此被撤回。kernel 变快与最终 tok/s 变快不能等同；微调模型也应重新测匹配 draft 的接受率。[历史优化记录](../dev/benchmarks/remaining-decode-optimizations.md)
+Splash 的历史记录提供了一个具体反例：attention 的并行 denominator reduction 虽通过数值测试，却改变了 draft 接受情况，使部分提示的整体吞吐下降，因此被撤回。kernel 变快与最终 tok/s 变快不能等同；微调模型也应重新测匹配 draft 的接受率。[历史优化记录](https://github.com/incoai/splash/blob/4250b866/dev/benchmarks/remaining-decode-optimizations.md)
 
 另一个更贴合 Splash 的研究方向是减少低置信度 proposal 后缀引发的无效专家工作。上游 issue #280 已提出保留八行物理布局、按有效前缀过滤专家路由的方案；其中单请求 5%、四请求 10% 是验收目标，**不是已取得的加速**。这不是 Lily 的现成能力，也不能列为已完成移植。[提案与验收条件](https://github.com/incoai/splash/issues/280)
 
